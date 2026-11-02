@@ -143,32 +143,42 @@
             </div>
 
             <!-- 系统与硬件微型指标 -->
-            <div class="grid grid-cols-3 gap-2 my-3 p-2 rounded-lg bg-surface-base/60 border border-surface-border/50 text-[11px] font-mono">
-              <div class="flex flex-col">
-                <span class="text-slate-500 text-[10px]">CPU</span>
-                <div class="flex items-center gap-1.5 mt-0.5">
-                  <div class="w-full bg-surface-highlight h-1.5 rounded-full overflow-hidden">
-                    <div class="bg-brand-500 h-full rounded-full" :style="{ width: `${host.cpu ?? 0}%` }"></div>
+            <div class="my-3 p-2 rounded-lg bg-surface-base/60 border border-surface-border/50">
+              <div class="grid grid-cols-3 gap-2 text-[11px] font-mono">
+                <div class="flex flex-col">
+                  <span class="text-slate-500 text-[10px]">CPU</span>
+                  <div class="flex items-center gap-1.5 mt-0.5">
+                    <div class="w-full bg-surface-highlight h-1.5 rounded-full overflow-hidden">
+                      <div class="bg-brand-500 h-full rounded-full" :style="{ width: `${host.cpu ?? 0}%` }"></div>
+                    </div>
+                    <span class="text-slate-300 font-semibold text-[10px]">{{ host.cpu != null ? host.cpu + '%' : '—' }}</span>
                   </div>
-                  <span class="text-slate-300 font-semibold text-[10px]">{{ host.cpu != null ? host.cpu + '%' : '—' }}</span>
+                </div>
+
+                <div class="flex flex-col">
+                  <span class="text-slate-500 text-[10px]">MEM</span>
+                  <div class="flex items-center gap-1.5 mt-0.5">
+                    <div class="w-full bg-surface-highlight h-1.5 rounded-full overflow-hidden">
+                      <div class="bg-cyan-500 h-full rounded-full" :style="{ width: `${host.mem ?? 0}%` }"></div>
+                    </div>
+                    <span class="text-slate-300 font-semibold text-[10px]">{{ host.mem != null ? host.mem + '%' : '—' }}</span>
+                  </div>
+                </div>
+
+                <div class="flex flex-col">
+                  <span class="text-slate-500 text-[10px]">延迟</span>
+                  <div class="flex items-center gap-1 mt-0.5">
+                    <span class="font-semibold text-[11px]" :class="metricsFresh(host) ? 'text-emerald-400' : 'text-slate-400'">{{ host.ping || '—' }}</span>
+                  </div>
                 </div>
               </div>
-
-              <div class="flex flex-col">
-                <span class="text-slate-500 text-[10px]">MEM</span>
-                <div class="flex items-center gap-1.5 mt-0.5">
-                  <div class="w-full bg-surface-highlight h-1.5 rounded-full overflow-hidden">
-                    <div class="bg-cyan-500 h-full rounded-full" :style="{ width: `${host.mem ?? 0}%` }"></div>
-                  </div>
-                  <span class="text-slate-300 font-semibold text-[10px]">{{ host.mem != null ? host.mem + '%' : '—' }}</span>
-                </div>
-              </div>
-
-              <div class="flex flex-col">
-                <span class="text-slate-500 text-[10px]">延迟 (Ping)</span>
-                <div class="flex items-center gap-1 mt-0.5">
-                  <span class="text-emerald-400 font-semibold text-[11px]">{{ host.ping || '—' }}</span>
-                </div>
+              <!-- 指标是连接成功后采集并存盘的，可能已经是几天前的数据；
+                   不标时间的话这行百分数看起来像实时监控。 -->
+              <div
+                v-if="metricsNote(host)"
+                class="mt-1.5 pt-1.5 border-t border-surface-border/40 text-[10px] font-mono text-slate-600 truncate"
+              >
+                {{ metricsNote(host) }}
               </div>
             </div>
 
@@ -235,7 +245,7 @@
               <td class="py-3 px-4 text-slate-300 text-[11px]">{{ host.osName || '未知系统' }}</td>
               <td class="py-3 px-4 text-slate-400 truncate max-w-[14rem]" :title="`${host.username}@${host.host}:${host.port}`">{{ host.username }}@{{ host.host }}:{{ host.port }}</td>
               <td class="py-3 px-4 text-slate-400 uppercase">{{ host.authType }}</td>
-              <td class="py-3 px-4 text-center text-emerald-400 font-semibold">{{ host.ping || '—' }}</td>
+              <td class="py-3 px-4 text-center font-semibold" :class="metricsFresh(host) ? 'text-emerald-400' : 'text-slate-400'">{{ host.ping || '—' }}</td>
               <td class="py-3 px-4">
                 <div class="flex gap-1 flex-wrap">
                   <span
@@ -352,16 +362,43 @@ const getOsIcon = (os?: string) => {
   }
 }
 
-// 状态点只反映真实状态：连接成功后会标记 online，未探测过则为未知
+// 状态点只反映真实状态：只有最近一次采集足够新才算「在线」。
+// 指标是连接成功后异步采集并存盘的，进程重启后旧值仍在文件里，
+// 直接把它当成当前在线状态就是骗用户。
+const METRICS_FRESH_MS = 10 * 60 * 1000
+const lastProbeAt = (host: HostItem): number | null => {
+  const ts = Date.parse(host.updatedAt || '')
+  return Number.isNaN(ts) ? null : ts
+}
+const metricsFresh = (host: HostItem): boolean => {
+  const ts = lastProbeAt(host)
+  return ts !== null && Date.now() - ts < METRICS_FRESH_MS
+}
+
+const metricsNote = (host: HostItem): string => {
+  if (host.cpu == null && host.mem == null && !host.ping) return ''
+  const ts = lastProbeAt(host)
+  // 老版本把 updatedAt 写成「刚刚」这类中文串，无法换算成时间
+  if (ts === null) return '上次连接时采集'
+  const diff = Date.now() - ts
+  if (diff < 60 * 1000) return '刚刚采集'
+  if (diff < 60 * 60 * 1000) return `${Math.floor(diff / 60000)} 分钟前采集`
+  if (diff < 24 * 60 * 60 * 1000) return `${Math.floor(diff / 3600000)} 小时前采集`
+  return `${Math.floor(diff / 86400000)} 天前采集`
+}
+
 const statusDotClass = (host: HostItem) => {
-  if (host.status === 'online') return 'bg-emerald-400'
   if (host.status === 'offline') return 'bg-rose-500'
+  if (host.status === 'online' && metricsFresh(host)) return 'bg-emerald-400'
   return 'bg-slate-500'
 }
 
 const statusTitle = (host: HostItem) => {
-  if (host.status === 'online') return `在线${host.ping ? ` (${host.ping})` : ''}`
   if (host.status === 'offline') return '离线'
-  return '尚未探测连接状态'
+  if (host.status === 'online' && metricsFresh(host)) {
+    return `在线${host.ping ? ` (${host.ping})` : ''} · ${metricsNote(host)}`
+  }
+  const note = metricsNote(host)
+  return note ? `上次连接成功，当前未探测 · ${note}` : '尚未探测连接状态'
 }
 </script>

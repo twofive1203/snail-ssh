@@ -8,7 +8,7 @@
             {{ settings.localFolders.length }} / {{ LOCAL_FOLDER_LIMIT }}
           </span>
         </h1>
-        <p class="text-[11px] text-surface-subtle truncate">点击一条目录才打开终端。已有标签会聚焦，不会再开一个工作区</p>
+        <p class="text-[11px] text-surface-subtle truncate">点击目录即可在该目录打开终端；已打开的目录会直接聚焦现有终端</p>
       </div>
 
       <div class="flex items-center gap-2 shrink-0">
@@ -32,15 +32,19 @@
         <button
           v-if="desktop"
           @click="addFromPicker"
-          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-surface-card hover:bg-surface-elevated border border-surface-border text-xs text-slate-300 hover:text-white transition-all"
+          class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-slate-950 font-semibold text-xs transition-all"
           title="用系统目录选择器添加"
         >
-          <FolderPlus class="w-3.5 h-3.5" />
+          <FolderPlus class="w-4 h-4 stroke-[2.5]" />
           <span>添加目录</span>
         </button>
+        <!-- 粘贴路径是补充手段（非桌面端）时才是主按钮，桌面端降为次级，不跟「添加目录」抢注意力 -->
         <button
           @click="addFromText"
-          class="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-slate-950 font-semibold text-xs transition-all"
+          class="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs transition-all"
+          :class="desktop
+            ? 'bg-surface-card hover:bg-surface-elevated border border-surface-border text-slate-300 hover:text-white'
+            : 'bg-brand-500 hover:bg-brand-600 text-slate-950 font-semibold'"
           title="粘贴一条本地路径"
         >
           <Plus class="w-4 h-4 stroke-[2.5]" />

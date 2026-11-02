@@ -1,20 +1,22 @@
 <template>
+  <!-- 遮罩不绑定关闭：这张表单字段最多，点到空处直接关掉会把刚填的端口/密码一起丢了；
+       关闭统一走右上角 ✕、底部「取消」或 Esc。（设置中心字段少，点遮罩可关，两处行为不同是有意的） -->
   <div
     v-if="open"
     class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 transition-opacity"
   >
     <div
-      class="w-full max-w-xl bg-surface-sidebar border border-surface-border rounded-2xl shadow-2xl overflow-hidden flex flex-col"
+      class="w-full max-w-xl max-h-[88vh] bg-surface-sidebar border border-surface-border rounded-2xl shadow-2xl overflow-hidden flex flex-col"
       @click.stop
     >
       <!-- 弹窗顶栏 -->
-      <div class="px-6 py-4 border-b border-surface-border flex items-center justify-between bg-surface-card/30">
+      <div class="px-6 py-4 border-b border-surface-border flex items-center justify-between bg-surface-card/30 shrink-0">
         <div class="flex items-center gap-2.5">
           <div class="w-8 h-8 rounded-lg bg-brand-500/10 border border-brand-500/20 flex items-center justify-center text-brand-400">
             <Server class="w-4 h-4" />
           </div>
           <div>
-            <h2 class="text-sm font-bold text-white">{{ isQuick ? '快速连接' : isEditing ? '编辑 SSH 服务器' : '配置新建服务器' }}</h2>
+            <h2 class="text-sm font-bold text-white">{{ isQuick ? '快速连接' : isEditing ? '编辑 SSH 服务器' : '新建服务器' }}</h2>
             <p class="text-[11px] text-surface-subtle">
               {{ isQuick ? '临时会话不会保存到资产列表，密码 / 私钥仅保存在内存中' : '填写连接凭证与认证方式，密码/私钥会存入系统钥匙串' }}
             </p>
@@ -25,8 +27,9 @@
         </button>
       </div>
 
-      <!-- 表单内容 -->
-      <form @submit.prevent="handleSubmit" class="p-6 space-y-4 max-h-[75vh] overflow-y-auto custom-scrollbar">
+      <!-- 表单主体独立滚动，底部操作栏固定：常规页字段多，主按钮必须始终看得见 -->
+      <form @submit.prevent="handleSubmit" class="flex flex-col flex-1 min-h-0">
+      <div class="p-6 space-y-4 overflow-y-auto custom-scrollbar flex-1 min-h-0">
         <!-- 标签页 -->
         <div class="flex border-b border-surface-border text-xs mb-3">
           <button type="button" class="px-4 py-2 border-b-2" :class="tab === 'general' ? 'border-brand-500 text-brand-400 font-medium' : 'border-transparent text-slate-500'" @click="tab = 'general'">常规设置</button>
@@ -37,7 +40,7 @@
         <div v-show="tab === 'general'" class="space-y-4">
         <div class="grid grid-cols-2 gap-4">
           <div class="space-y-1.5" :class="isQuick ? 'col-span-2' : 'col-span-2 sm:col-span-1'">
-            <label class="text-xs font-medium text-slate-300">服务器别名 (Name) <span class="text-rose-400">*</span></label>
+            <label class="text-xs font-medium text-slate-300">服务器别名 <span class="text-rose-400">*</span></label>
             <input
               v-model="form.name"
               type="text"
@@ -47,7 +50,7 @@
             />
           </div>
           <div v-if="!isQuick" class="space-y-1.5 col-span-2 sm:col-span-1">
-            <label class="text-xs font-medium text-slate-300">所属分组 (Group)</label>
+            <label class="text-xs font-medium text-slate-300">所属分组</label>
             <select
               v-model="form.group"
               class="w-full bg-surface-card border border-surface-border rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 transition-colors font-mono"
@@ -61,7 +64,7 @@
 
         <div class="grid grid-cols-3 gap-4">
           <div class="col-span-2 space-y-1.5">
-            <label class="text-xs font-medium text-slate-300">主机地址 / IP (Host) <span class="text-rose-400">*</span></label>
+            <label class="text-xs font-medium text-slate-300">主机地址 / IP <span class="text-rose-400">*</span></label>
             <input
               v-model="form.host"
               type="text"
@@ -83,7 +86,7 @@
 
         <!-- 认证方式 -->
         <div class="space-y-3 pt-2">
-          <label class="text-xs font-medium text-slate-300 block">身份认证方式 (Authentication)</label>
+          <label class="text-xs font-medium text-slate-300 block">身份认证方式</label>
           <div class="grid grid-cols-2 gap-2">
             <label
               class="flex items-center gap-2 p-2.5 rounded-lg bg-surface-card border hover:border-brand-500/50 cursor-pointer"
@@ -116,7 +119,7 @@
           </div>
 
           <div class="space-y-1.5">
-            <label class="text-xs font-medium text-slate-300">登录用户名 (Username) <span class="text-rose-400">*</span></label>
+            <label class="text-xs font-medium text-slate-300">登录用户名 <span class="text-rose-400">*</span></label>
             <input
               v-model="form.username"
               type="text"
@@ -126,7 +129,7 @@
           </div>
 
           <div v-if="form.authType === 'password'" class="space-y-1.5">
-            <label class="text-xs font-medium text-slate-300">登录密码 (Password)</label>
+            <label class="text-xs font-medium text-slate-300">登录密码</label>
             <input
               v-model="form.password"
               type="password"
@@ -158,7 +161,7 @@
 
         <!-- 标签设置（快速连接不需要归类） -->
         <div v-if="!isQuick" class="space-y-1.5">
-          <label class="text-xs font-medium text-slate-300">分类标签 (英文逗号分隔)</label>
+          <label class="text-xs font-medium text-slate-300">分类标签<span class="text-slate-500 font-normal">（多个用逗号分隔）</span></label>
           <input
             v-model="tagInput"
             type="text"
@@ -218,8 +221,10 @@
           <button type="button" class="text-xs text-brand-400" @click="addForward">添加转发</button>
         </div>
 
-        <!-- 底部按键 -->
-        <div class="pt-4 flex items-center justify-end gap-3 border-t border-surface-border">
+        </div>
+
+        <!-- 底部按键（不跟随表单滚动） -->
+        <div class="px-6 py-3 border-t border-surface-border flex items-center justify-end gap-3 shrink-0 bg-surface-card/30">
           <button
             type="button"
             @click="$emit('close')"

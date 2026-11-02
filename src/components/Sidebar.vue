@@ -16,18 +16,22 @@
         <span class="text-[11px] font-mono px-1.5 py-0.2 rounded-full bg-surface-highlight text-slate-300 group-hover:text-white">{{ totalHosts }}</span>
       </button>
 
+      <!-- 这两项不是视图，而是「跳到已有会话」的快捷入口（无会话时没有可跳的目标）：
+           禁用而不是点了只弹 toast，否则它看起来像个坏掉的导航项。 -->
       <button
         @click="$emit('switch-view', 'terminal')"
+        :disabled="activeSessionsCount === 0"
         :class="activeView === 'terminal' ? 'bg-brand-500/15 text-emerald-400 border-l-2 border-brand-500' : 'text-surface-subtle hover:text-slate-200 hover:bg-surface-card'"
-        class="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-all group"
+        class="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-all group disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-surface-subtle"
+        :title="activeSessionsCount === 0 ? '还没有进行中的会话：先在「服务器管理」连接一台，或按 Ctrl+K' : '跳到当前 SSH 终端'"
       >
         <div class="flex items-center gap-2.5">
           <SquareTerminal class="w-4 h-4 text-emerald-400" />
           <span>SSH 终端</span>
         </div>
         <div class="flex items-center gap-1.5">
-          <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
-          <span class="text-[10px] font-mono text-emerald-400">{{ activeSessionsCount }} 在线</span>
+          <span v-if="activeSessionsCount > 0" class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
+          <span class="text-[10px] font-mono" :class="activeSessionsCount > 0 ? 'text-emerald-400' : 'text-slate-600'">{{ activeSessionsCount }} 在线</span>
         </div>
       </button>
 
@@ -45,8 +49,10 @@
 
       <button
         @click="$emit('switch-view', 'sftp')"
+        :disabled="activeSessionsCount === 0"
         :class="activeView === 'sftp' ? 'bg-brand-500/15 text-emerald-400 border-l-2 border-brand-500' : 'text-surface-subtle hover:text-slate-200 hover:bg-surface-card'"
-        class="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-all group"
+        class="w-full flex items-center justify-between px-2.5 py-2 rounded-lg text-xs font-medium transition-all group disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-surface-subtle"
+        :title="activeSessionsCount === 0 ? '还没有进行中的会话：先在「服务器管理」连接一台，或在主机卡片上点 SFTP' : '切到当前会话的全屏 SFTP'"
       >
         <div class="flex items-center gap-2.5">
           <FolderGit2 class="w-4 h-4 text-cyan-400" />
@@ -57,6 +63,29 @@
 
     <!-- 分组过滤器 (Host Groups)：分组与颜色来自设置中心 -->
     <div class="flex-1 overflow-y-auto px-3 py-3 space-y-4 custom-scrollbar">
+      <!-- 快捷入口（最近连接）：使用频率最高的入口，必须放在不需滚动就能看到的位置。
+           之前排在分组和扩展之后，820px 高的窗口里直接被底部页脚裁掉半张卡片。 -->
+      <div>
+        <div class="text-[11px] font-semibold text-slate-500 tracking-wider uppercase px-2 mb-2 font-mono">快捷入口</div>
+        <div class="space-y-1">
+          <div
+            v-for="item in recentHosts"
+            :key="item.id"
+            @click="$emit('connect-host', item)"
+            class="p-2 rounded-lg bg-surface-card/60 hover:bg-surface-card border border-surface-border/50 hover:border-brand-500/30 cursor-pointer transition-all flex items-center justify-between"
+          >
+            <div class="truncate pr-1">
+              <div class="text-xs font-medium text-slate-200 truncate">{{ item.name }}</div>
+              <div class="text-[10px] font-mono text-slate-500">{{ item.host }}:{{ item.port }}</div>
+            </div>
+            <span class="w-2 h-2 rounded-full shrink-0" :class="groupColorOf(groupById(item.group).color).dot"></span>
+          </div>
+          <div v-if="recentHosts.length === 0" class="px-2.5 py-1.5 text-[11px] text-slate-500">
+            暂无最近连接
+          </div>
+        </div>
+      </div>
+
       <div>
         <div class="flex items-center justify-between px-2 mb-2">
           <span class="text-[11px] font-semibold text-slate-500 tracking-wider uppercase font-mono">主机分组</span>
@@ -149,36 +178,16 @@
         </div>
       </div>
 
-      <!-- 快捷入口 -->
-      <div>
-        <div class="text-[11px] font-semibold text-slate-500 tracking-wider uppercase px-2 mb-2 font-mono">快捷入口</div>
-        <div class="space-y-1">
-          <div
-            v-for="item in recentHosts"
-            :key="item.id"
-            @click="$emit('connect-host', item)"
-            class="p-2 rounded-lg bg-surface-card/60 hover:bg-surface-card border border-surface-border/50 hover:border-brand-500/30 cursor-pointer transition-all flex items-center justify-between"
-          >
-            <div class="truncate pr-1">
-              <div class="text-xs font-medium text-slate-200 truncate">{{ item.name }}</div>
-              <div class="text-[10px] font-mono text-slate-500">{{ item.host }}:{{ item.port }}</div>
-            </div>
-            <span class="w-2 h-2 rounded-full shrink-0" :class="groupColorOf(groupById(item.group).color).dot"></span>
-          </div>
-          <div v-if="recentHosts.length === 0" class="px-2.5 py-1.5 text-[11px] text-slate-500">
-            暂无最近连接
-          </div>
-        </div>
-      </div>
     </div>
 
-    <!-- 侧边栏底部：会话状态 -->
+    <!-- 侧边栏底部：仅有活动会话时显示。无会话时上方「SSH 终端 0 在线」已经说过了，
+         再写一句「当前无活动会话」只是重复。 -->
     <div class="p-3 border-t border-surface-border bg-surface-card/30 flex items-center justify-between text-xs text-surface-subtle">
       <div class="flex items-center gap-2">
-        <div class="w-2 h-2 rounded-full" :class="activeSessionsCount > 0 ? 'bg-emerald-500' : 'bg-slate-600'"></div>
-        <span class="font-mono text-[11px]">
-          {{ activeSessionsCount > 0 ? `${activeSessionsCount} 个活动会话` : '当前无活动会话' }}
-        </span>
+        <template v-if="activeSessionsCount > 0">
+          <div class="w-2 h-2 rounded-full bg-emerald-500"></div>
+          <span class="font-mono text-[11px]">{{ activeSessionsCount }} 个活动会话</span>
+        </template>
       </div>
       <button
         @click="$emit('open-settings')"

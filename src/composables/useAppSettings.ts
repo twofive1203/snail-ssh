@@ -213,6 +213,7 @@ export const defaultSettings = (): AppSettings => ({
   remoteMonitorEnabled: true,
   selectToCopy: true,
   pasteOnRightClick: true,
+  transferPanelAutoHide: true,
   recentHosts: [],
   localFolders: [],
   localShell: { program: '', args: '', cwd: '' }
@@ -285,6 +286,7 @@ export const normalizeSettings = (raw: any): AppSettings => {
     remoteMonitorEnabled: typeof raw.remoteMonitorEnabled === 'boolean' ? raw.remoteMonitorEnabled : base.remoteMonitorEnabled,
     selectToCopy: typeof raw.selectToCopy === 'boolean' ? raw.selectToCopy : legacySelectToCopy(),
     pasteOnRightClick: typeof raw.pasteOnRightClick === 'boolean' ? raw.pasteOnRightClick : base.pasteOnRightClick,
+    transferPanelAutoHide: typeof raw.transferPanelAutoHide === 'boolean' ? raw.transferPanelAutoHide : base.transferPanelAutoHide,
     recentHosts: Array.isArray(raw.recentHosts)
       ? raw.recentHosts
           .filter(isRecentHostRecord)
@@ -332,6 +334,7 @@ const applySettings = (next: AppSettings) => {
   settings.remoteMonitorEnabled = next.remoteMonitorEnabled
   settings.selectToCopy = next.selectToCopy
   settings.pasteOnRightClick = next.pasteOnRightClick
+  settings.transferPanelAutoHide = next.transferPanelAutoHide
   settings.recentHosts = next.recentHosts
   settings.localFolders = next.localFolders
   settings.localShell = next.localShell

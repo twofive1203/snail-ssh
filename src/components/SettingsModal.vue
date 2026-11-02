@@ -17,7 +17,7 @@
           <div>
             <h2 class="text-sm font-bold text-white">设置中心</h2>
             <p class="text-[11px] text-surface-subtle">
-              配置保存在 <span class="font-mono">~/.snail-ssh/settings.json</span>，改动即时生效
+              改动即时生效；配置文件位置见「存储与安全」
             </p>
           </div>
         </div>
@@ -50,15 +50,16 @@
             <section class="space-y-3">
               <h3 class="text-xs font-semibold text-slate-200">字体与字号</h3>
               <div class="space-y-1.5">
-                <label class="text-[11px] text-slate-400">字体族 (Font Family)</label>
+                <label class="text-[11px] text-slate-400">字体族</label>
                 <input
-                  v-model="settings.terminal.fontFamily"
+                  v-model="fontFamilyInput"
                   type="text"
                   spellcheck="false"
+                  placeholder="如: JetBrains Mono, Fira Code, Consolas, monospace"
                   class="w-full bg-surface-card border border-surface-border rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 transition-colors font-mono"
                 />
                 <p class="text-[10px] text-slate-500">
-                  可填多个字体，按顺序回退；本机未安装的字体由系统替换。
+                  按字体名填写，多个用逗号分隔、从左到右回退；名字带空格会自动加引号，本机未安装的字体由系统替换。
                 </p>
               </div>
               <div class="grid grid-cols-2 gap-4">
@@ -217,6 +218,20 @@
                       在终端里单击右键直接粘贴剪贴板，不再弹出菜单。
                       需要复制、全选、查找或清屏时，按住 <span class="font-mono">Shift</span> 或 <span class="font-mono">Ctrl</span> 再右键。
                       <span class="font-mono">Ctrl+Shift+V</span> 仍然可用。
+                    </span>
+                  </span>
+                </label>
+              </div>
+              <div class="pt-2 border-t border-surface-border/60 space-y-2">
+                <h3 class="text-xs font-semibold text-slate-200">传输面板</h3>
+                <label class="flex items-start gap-2.5 cursor-pointer">
+                  <input v-model="settings.transferPanelAutoHide" type="checkbox" class="accent-emerald-500 mt-0.5" />
+                  <span>
+                    <span class="text-xs text-slate-200 block">传输结束后自动收起</span>
+                    <span class="text-[10px] text-slate-500 block leading-relaxed">
+                      全部任务结束 5 秒后自动折叠传输抽屉，并清掉「已完成」记录；
+                      失败 / 取消记录会保留，有失败任务时面板保持展开，
+                      随时可用 <span class="font-mono">Ctrl+T</span> 找回并重试。
                     </span>
                   </span>
                 </label>
@@ -542,7 +557,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { Settings, X, Plus, Trash2, ChevronUp, ChevronDown, RotateCcw, TerminalSquare, Zap, Bookmark, Layers, Keyboard, ShieldAlert, DatabaseBackup, RefreshCw } from 'lucide-vue-next'
 import {
   settings,
@@ -591,6 +606,28 @@ const shortcutList = [
 ]
 
 const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`
+
+/**
+ * 字体族输入框的双向代理。
+ * 存储层是 CSS 字体栈（`"JetBrainsMono NFM", "Fira Code", Consolas, monospace`），
+ * 直接把栈原文摆给用户看是开发者视角；这里展示成「JetBrainsMono NFM, Fira Code, Consolas, monospace」，
+ * 用户按名字写、名字里有空格时自动补引号，落盘格式不变。
+ */
+const fontFamilyInput = computed({
+  get: () => settings.terminal.fontFamily
+    .split(',')
+    .map(part => part.trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean)
+    .join(', '),
+  set: (value: string) => {
+    settings.terminal.fontFamily = value
+      .split(',')
+      .map(part => part.trim())
+      .filter(Boolean)
+      .map(part => (/[\s]/.test(part) && !/^["'].*["']$/.test(part) ? `"${part}"` : part))
+      .join(', ')
+  }
+})
 
 // 存储健康状态：null 同时代表「浏览器预览 / 后端未注册命令 / 尚未拉取」，一律按未知展示
 const storageHealth = ref<StorageHealth | null>(null)

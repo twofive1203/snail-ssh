@@ -372,6 +372,8 @@ export interface AppSettings {
   selectToCopy: boolean
   /** 终端内右键直接粘贴；Shift 或 Ctrl 再右键仍打开菜单 */
   pasteOnRightClick: boolean
+  /** 全部传输任务结束后自动收起抽屉并清掉「已完成」记录；失败 / 取消记录保留 */
+  transferPanelAutoHide: boolean
   /** 最近连接记录（原 localStorage `snail_ssh_recent`，现已并入 settings.json） */
   recentHosts?: RecentHostRecord[]
   /** 本机目录清单。缺字段时为空列表；旧的单一工作目录只在字段本身不存在时迁移一次。 */

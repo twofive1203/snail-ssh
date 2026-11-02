@@ -9,7 +9,7 @@
       @select-session="handleSelectSession"
       @close-session="handleCloseSession"
       @open-palette="paletteOpen = true"
-      @toggle-transfers="transfersOpen = !transfersOpen"
+      @toggle-transfers="toggleTransfers"
       @open-new-host="openNewHostModal"
       @open-settings="openSettings"
       @close-window="handleCloseWindow"
@@ -105,7 +105,7 @@
       <TransferDrawer
         :open="transfersOpen"
         :tasks="transferTasks"
-        @close="transfersOpen = false"
+        @close="closeTransfers"
         @clear-completed="handleClearCompletedTasks"
         @remove-task="handleRemoveTask"
         @pause-task="handlePauseTask"
@@ -188,7 +188,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import TitleBar from '@/components/TitleBar.vue'
 import Sidebar from '@/components/Sidebar.vue'
 import HostManager from '@/components/HostManager.vue'
@@ -307,6 +307,10 @@ const transfersOpen = ref(false)
 const transferTasks = ref<TransferTask[]>([])
 const sftpRefreshSignal = ref(0)
 
+/** 全部任务结束后等待时长：够看清完成状态与速度，又不至于让面板一直占着右下角 */
+const TRANSFER_AUTO_HIDE_DELAY = 5000
+let transferAutoHideTimer: number | null = null
+
 // 弹窗状态
 const paletteOpen = ref(false)
 const hostModalOpen = ref(false)
@@ -335,6 +339,54 @@ const activeTransfersCount = computed(() => {
 const currentTransferSpeed = computed(() => {
   const running = transferTasks.value.find(t => t.status === 'running')
   return running ? running.speed : '0 B/s'
+})
+
+const cancelTransferAutoHide = () => {
+  if (transferAutoHideTimer !== null) {
+    window.clearTimeout(transferAutoHideTimer)
+    transferAutoHideTimer = null
+  }
+}
+
+/** 收起面板。自动收起时传 `pruneCompleted`：面板不再可见，「已完成」卡片已无回看机会，
+ *  直接清掉；失败 / 取消保留给用户重试。手动点 ✕ 只折叠、不动记录，不做隐式删除。 */
+const closeTransfers = (pruneCompleted = false) => {
+  cancelTransferAutoHide()
+  transfersOpen.value = false
+  if (pruneCompleted) transferTasks.value = transferTasks.value.filter(t => t.status !== 'completed')
+}
+
+const toggleTransfers = () => {
+  if (transfersOpen.value) {
+    closeTransfers()
+    return
+  }
+  // 用户主动打开时取消本轮倒计时，避免刚点开就被自动收起
+  cancelTransferAutoHide()
+  transfersOpen.value = true
+}
+
+/** 只在「有任务 → 全部结束」的下降沿排一次倒计时；暂停中的任务也算活跃，不会收起。
+ *  有失败记录时保持面板展开：失败 toast 3.2s 就消失，面板再跟着收起会让用户错过原因。 */
+watch(activeTransfersCount, (count, prev) => {
+  if (count > 0) {
+    cancelTransferAutoHide()
+    return
+  }
+  const hasFailed = transferTasks.value.some(t => t.status === 'failed')
+  if (prev > 0 && settings.transferPanelAutoHide && !hasFailed) {
+    cancelTransferAutoHide()
+    transferAutoHideTimer = window.setTimeout(() => {
+      transferAutoHideTimer = null
+      if (activeTransfersCount.value > 0) return
+      closeTransfers(true)
+    }, TRANSFER_AUTO_HIDE_DELAY)
+  }
+})
+
+// 用户在设置里关掉自动收起时，立刻停掉已经排队的倒计时
+watch(() => settings.transferPanelAutoHide, (enabled) => {
+  if (!enabled) cancelTransferAutoHide()
 })
 
 const groupCounts = computed(() => {
@@ -480,7 +532,9 @@ const refreshHostMetrics = async (host: HostItem, sessionId: string) => {
       disk: info.disk ?? host.disk,
       ping: info.pingMs != null ? `${info.pingMs}ms` : host.ping,
       status: 'online',
-      updatedAt: '刚刚'
+      // 存 ISO 时间戳而不是「刚刚」：主机卡片靠它判断指标是否过期，
+      // 不写时间就只能把几天前的 CPU/内存当成实时数据展示
+      updatedAt: new Date().toISOString()
     }
     const idx = hosts.value.findIndex(h => h.id === host.id)
     if (idx < 0) return
@@ -1401,7 +1455,7 @@ const handleClearCompletedTasks = () => {
 const handlePaletteAction = (act: string) => {
   if (act === 'new-host') openNewHostModal()
   if (act === 'quick-connect') openQuickConnect()
-  if (act === 'toggle-transfers') transfersOpen.value = !transfersOpen.value
+  if (act === 'toggle-transfers') toggleTransfers()
   if (act === 'open-settings') openSettings()
   if (act === 'open-local-terminal') showLocalFolderList()
 }
@@ -1442,7 +1496,7 @@ const setupGlobalKeybindings = () => {
     }
     if (key === 't') {
       e.preventDefault()
-      transfersOpen.value = !transfersOpen.value
+      toggleTransfers()
     }
     // Ctrl+, 是设置中心的通用约定（VS Code / 浏览器 / 各编辑器一致）
     if (e.key === ',') {
@@ -1477,6 +1531,7 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  cancelTransferAutoHide()
   dragUnlisten?.()
   authUnlisten?.()
   forwardUnlisten?.()

@@ -92,39 +92,17 @@
           <TextSelect class="w-3.5 h-3.5" />
         </button>
 
+        <!-- 高亮开关 / 错误行导航 / 规则设置合成一个入口：
+             原来是 4 个纯图标按钮（开关 + 上下错误行 + 设置），全靠 tooltip 猜；
+             开关本身也不需要一键直达，放进菜单反而好找。 -->
         <button
-          @click="toggleHighlight"
-          :title="highlightEnabled ? '关闭语法高亮' : '开启语法高亮（MobaXterm 级实时语法着色）'"
-          class="p-1.5 rounded hover:bg-surface-elevated transition-colors"
-          :class="highlightEnabled ? 'text-amber-300 bg-amber-500/10' : 'text-surface-subtle hover:text-white'"
+          @click.stop="openHighlightMenu"
+          class="flex items-center gap-0.5 px-1.5 py-1 rounded transition-colors"
+          :class="highlightEnabled ? 'text-amber-300 bg-amber-500/10 hover:bg-amber-500/20' : 'text-surface-subtle hover:text-white hover:bg-surface-elevated'"
+          title="语法高亮：开关 / 错误行导航 / 规则设置"
         >
           <Highlighter class="w-3.5 h-3.5" />
-        </button>
-
-        <!-- 错误行导航：仅在开启高亮时出现 -->
-        <template v-if="highlightEnabled">
-          <button
-            @click="jumpToProblem(-1)"
-            class="p-1.5 rounded hover:bg-surface-elevated text-surface-subtle hover:text-white transition-colors"
-            title="上一个错误行"
-          >
-            <ChevronUp class="w-3.5 h-3.5" />
-          </button>
-          <button
-            @click="jumpToProblem(1)"
-            class="p-1.5 rounded hover:bg-surface-elevated text-surface-subtle hover:text-white transition-colors"
-            title="下一个错误行"
-          >
-            <ChevronDown class="w-3.5 h-3.5" />
-          </button>
-        </template>
-
-        <button
-          @click="highlightSettingsOpen = true"
-          class="p-1.5 rounded hover:bg-surface-elevated text-surface-subtle hover:text-white transition-colors"
-          title="终端语法高亮设置"
-        >
-          <SlidersHorizontal class="w-3.5 h-3.5" />
+          <ChevronDown class="w-3 h-3 opacity-70" />
         </button>
 
         <button
@@ -167,37 +145,36 @@
       @close="termMenu.open = false"
     />
 
-    <!-- 常用指令代码片段工具栏 -->
-    <div class="h-8 bg-surface-card/40 border-b border-surface-border/60 px-3 flex items-center justify-between text-xs shrink-0 select-none">
-      <div v-if="transport !== 'local'" class="flex items-center gap-2 overflow-x-auto no-scrollbar py-1">
-        <span class="text-[10px] font-mono text-slate-500 uppercase flex items-center gap-1">
-          <Zap class="w-3 h-3 text-amber-400" />
-          <span>常用指令:</span>
-        </span>
-        <button
-          v-for="s in settings.snippets"
-          :key="s.id"
-          @click="sendSnippetCommand(s.cmd)"
-          :disabled="!currentTab"
-          class="px-2 py-0.5 rounded bg-surface-card hover:bg-surface-elevated text-[11px] font-mono text-slate-300 hover:text-brand-300 border border-surface-border transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-          :title="s.cmd.trim()"
-        >
-          {{ s.label }}
-        </button>
-        <span v-if="settings.snippets.length === 0" class="text-[10px] text-slate-500 font-mono">
-          暂无片段，可在设置中心添加
-        </span>
-      </div>
-      <div v-else class="flex items-center gap-2 min-w-0 text-[11px] font-mono text-slate-400">
-        <SquareTerminal class="w-3.5 h-3.5 text-sky-400 shrink-0" />
-        <span class="text-slate-300">本地终端</span>
-        <span class="text-slate-500 truncate">{{ currentTab?.sub || '自动探测' }}</span>
-      </div>
-      <div class="flex items-center gap-3 text-[11px] font-mono text-slate-500">
-        <span>UTF-8</span>
-        <span>xterm-256color</span>
-        <span v-if="termSize">{{ termSize.cols }}x{{ termSize.rows }}</span>
-      </div>
+    <!-- 高亮菜单：开关 / 错误行导航 / 规则设置 -->
+    <ContextMenu
+      :open="highlightMenu.open"
+      :x="highlightMenu.x"
+      :y="highlightMenu.y"
+      :items="highlightMenuItems"
+      @select="handleHighlightMenuSelect"
+      @close="highlightMenu.open = false"
+    />
+
+    <!-- 常用指令代码片段栏。只在有片段可点的 SSH 会话里出现：
+         本地终端没有远端命令可发，空栏只会白占 32px 并重复下方状态栏的信息。 -->
+    <div
+      v-if="transport !== 'local' && settings.snippets.length > 0"
+      class="h-8 bg-surface-card/40 border-b border-surface-border/60 px-3 flex items-center gap-2 overflow-x-auto no-scrollbar text-xs shrink-0 select-none"
+    >
+      <span class="text-[10px] font-mono text-slate-500 uppercase flex items-center gap-1 shrink-0">
+        <Zap class="w-3 h-3 text-amber-400" />
+        <span>常用指令:</span>
+      </span>
+      <button
+        v-for="s in settings.snippets"
+        :key="s.id"
+        @click="sendSnippetCommand(s.cmd)"
+        :disabled="!currentTab"
+        class="px-2 py-0.5 rounded bg-surface-card hover:bg-surface-elevated text-[11px] font-mono text-slate-300 hover:text-brand-300 border border-surface-border transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+        :title="s.cmd.trim()"
+      >
+        {{ s.label }}
+      </button>
     </div>
 
     <!-- 真实 xterm.js 容器：每个标签页一个独立实例，切换不丢回显 -->
@@ -426,13 +403,16 @@
       <div class="flex items-center gap-3">
         <span class="flex items-center gap-1.5" :class="currentTab?.connected ? 'text-emerald-400' : 'text-rose-400'">
           <span class="w-1.5 h-1.5 rounded-full" :class="currentTab?.connected ? 'bg-emerald-400' : 'bg-rose-400'"></span>
-          <span>{{ currentTab?.connected ? 'SSH 协议就绪 (OpenSSH 2.0 / Pty)' : '会话未连接' }}</span>
+          <span>{{ connectionStateText }}</span>
         </span>
-        <span>编码: UTF-8</span>
         <span :class="currentLogging ? 'text-rose-400' : ''">{{ currentLogging ? '日志: 记录中' : '日志: 已关闭' }}</span>
       </div>
-      <div>
-        <span>快捷键: Ctrl+C 中断 | Ctrl+L 清屏</span>
+      <!-- 编码 / 终端类型 / 行列数：都属于「想核对的时候才看」的技术参数，
+           放状态栏比放内容区顶部更合适，也不再和片段栏各写一份 -->
+      <div class="flex items-center gap-3 text-slate-600">
+        <span>UTF-8</span>
+        <span>xterm-256color</span>
+        <span v-if="termSize">{{ termSize.cols }}x{{ termSize.rows }}</span>
       </div>
     </div>
 
@@ -957,6 +937,11 @@ const LOG_AUTO_KEY = 'snail_ssh_session_log_auto'
 const loggingPaths = ref<Record<string, string>>({})
 const currentLogPath = computed(() => loggingPaths.value[currentTabId.value] || '')
 const currentLogging = computed(() => !!loggingPaths.value[currentTabId.value])
+// 本地终端没有 SSH 协议层，不能沿用「SSH 协议就绪」这句话
+const connectionStateText = computed(() => {
+  if (!currentTab.value?.connected) return '会话未连接'
+  return props.transport === 'local' ? '本地终端运行中' : 'SSH 会话已连接'
+})
 const isTabLogging = (tabId: string) => !!loggingPaths.value[tabId]
 
 const readLogAuto = (): boolean => {
@@ -1732,6 +1717,44 @@ const handleTermMenuSelect = (item: ContextMenuItem) => {
       else emitToast('请先切换到该终端再查找', 'info')
       break
     case 'clear': clearTerminal(tabId); break
+  }
+}
+
+// ==========================================
+// 高亮菜单（顶栏一个入口同时容纳开关 / 错误行导航 / 规则设置）
+// ==========================================
+const highlightMenu = ref({ open: false, x: 0, y: 0 })
+
+const openHighlightMenu = (event: MouseEvent) => {
+  // 菜单从左下角弹出，贴着按钮而不是跟着光标，避免鼠标一移动就弹出两行远
+  const rect = (event.currentTarget as HTMLElement | null)?.getBoundingClientRect()
+  highlightMenu.value = {
+    open: true,
+    x: rect ? rect.right - 224 : event.clientX,
+    y: rect ? rect.bottom + 6 : event.clientY
+  }
+}
+
+const highlightMenuItems = computed<ContextMenuItem[]>(() => [
+  {
+    key: 'toggle',
+    label: highlightSettings.enabled ? '关闭语法高亮' : '开启语法高亮',
+    icon: Highlighter,
+    hint: highlightSettings.enabled ? '已开' : '已关'
+  },
+  { divider: true },
+  { key: 'prev-error', label: '上一个错误行', icon: ChevronUp, disabled: !highlightSettings.enabled },
+  { key: 'next-error', label: '下一个错误行', icon: ChevronDown, disabled: !highlightSettings.enabled },
+  { divider: true },
+  { key: 'settings', label: '高亮规则设置…', icon: SlidersHorizontal }
+])
+
+const handleHighlightMenuSelect = (item: ContextMenuItem) => {
+  switch (item.key) {
+    case 'toggle': toggleHighlight(); break
+    case 'prev-error': jumpToProblem(-1); break
+    case 'next-error': jumpToProblem(1); break
+    case 'settings': highlightSettingsOpen.value = true; break
   }
 }
 

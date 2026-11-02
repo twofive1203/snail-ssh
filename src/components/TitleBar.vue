@@ -103,10 +103,12 @@
         </button>
       </div>
 
-      <!-- 加号固定在滚动区外，会话再多也能直接连下一台 -->
+      <!-- 加号固定在滚动区外，会话再多也能直接连下一台。
+           宽屏下右侧已有「搜索 Ctrl+K」入口，这里再摆一个裸 + 只是重复；
+           窄到搜索按钮被隐藏时（lg 以下）才让它顶上。 -->
       <button
         @click="$emit('open-palette')"
-        class="p-1 rounded-md text-slate-400 hover:text-white hover:bg-surface-card transition-colors shrink-0 ml-0.5 mr-1"
+        class="lg:hidden p-1 rounded-md text-slate-400 hover:text-white hover:bg-surface-card transition-colors shrink-0 ml-0.5 mr-1"
         title="连接服务器 / 搜索 (Ctrl+K)"
       >
         <Plus class="w-3.5 h-3.5" />
@@ -143,12 +145,14 @@
         <span v-else class="hidden md:inline font-mono text-[11px] text-surface-subtle">传输</span>
       </button>
 
-      <!-- 快速新建主机按钮 -->
+      <!-- 新建主机：资产页里已有绿色的「新建服务器」主按钮，这里不能是第二个同色主按钮，
+           否则同一屏里两个「新建」争抢注意力；会话页它仍是唯一入口，所以用次级样式保留 -->
       <button
         @click="$emit('open-new-host')"
-        class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-brand-500 hover:bg-brand-600 text-slate-950 font-semibold transition-all shadow-glow-emerald active:scale-95 text-xs mr-1"
+        class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-card/70 border border-surface-border hover:border-brand-500/40 text-slate-300 hover:text-white transition-all active:scale-95 text-xs mr-1"
+        title="新建服务器配置 (Ctrl+N)"
       >
-        <Plus class="w-3.5 h-3.5 stroke-[2.5]" />
+        <Plus class="w-3.5 h-3.5" />
         <span class="hidden sm:inline">新建</span>
       </button>
 
