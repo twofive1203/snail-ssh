@@ -1,5 +1,5 @@
 <template>
-  <section class="flex-1 flex flex-col h-full overflow-hidden">
+  <section ref="rootEl" class="flex-1 flex flex-col h-full overflow-hidden">
     <!-- 顶部操作条 -->
     <div class="h-14 px-6 border-b border-surface-border flex items-center justify-between shrink-0 bg-surface-card/20">
       <div class="flex items-center gap-4">
@@ -112,11 +112,9 @@
           v-for="host in filteredHosts"
           :key="host.id"
           data-host-card
+          :data-host-id="host.id"
           class="host-card min-w-0 rounded-xl border border-surface-border p-4 flex flex-col justify-between group shadow-glow-card"
           :class="dragClass(host)"
-          @dragenter="onDragOver(host, $event)"
-          @dragover="onDragOver(host, $event)"
-          @drop="onDrop(host, $event)"
         >
           <!-- 头部信息 -->
           <div>
@@ -140,17 +138,16 @@
               <div class="flex items-center gap-1 shrink-0">
                 <div
                   v-if="showReorderGrip"
-                  :draggable="canReorder"
-                  class="p-1 rounded transition-colors"
+                  class="p-1 rounded transition-colors touch-none select-none"
                   :class="canReorder
-                    ? 'cursor-grab active:cursor-grabbing text-slate-500 hover:text-slate-200 hover:bg-surface-highlight'
+                    ? 'cursor-grab text-slate-500 hover:text-slate-200 hover:bg-surface-highlight'
                     : 'cursor-not-allowed text-slate-600'"
                   :title="reorderTitle"
                   @click.stop
-                  @dragstart="onGripDragStart(host, $event)"
-                  @dragend="onDragEnd"
+                  @dragstart.prevent
+                  @pointerdown="onGripPointerDown(host, $event)"
                 >
-                  <GripVertical class="w-3.5 h-3.5" />
+                  <GripVertical class="w-3.5 h-3.5 pointer-events-none" />
                 </div>
                 <button
                   @click.stop="$emit('edit-host', host)"
@@ -267,25 +264,22 @@
               v-for="host in filteredHosts"
               :key="host.id"
               data-host-card
+              :data-host-id="host.id"
               class="hover:bg-surface-card/50 transition-colors"
               :class="dragClass(host)"
-              @dragenter="onDragOver(host, $event)"
-              @dragover="onDragOver(host, $event)"
-              @drop="onDrop(host, $event)"
             >
               <td v-if="showReorderGrip" class="py-3 pl-3 pr-1">
                 <div
-                  :draggable="canReorder"
-                  class="p-1 rounded transition-colors"
+                  class="p-1 rounded transition-colors touch-none select-none"
                   :class="canReorder
-                    ? 'cursor-grab active:cursor-grabbing text-slate-500 hover:text-slate-200 hover:bg-surface-highlight'
+                    ? 'cursor-grab text-slate-500 hover:text-slate-200 hover:bg-surface-highlight'
                     : 'cursor-not-allowed text-slate-600'"
                   :title="reorderTitle"
                   @click.stop
-                  @dragstart="onGripDragStart(host, $event)"
-                  @dragend="onDragEnd"
+                  @dragstart.prevent
+                  @pointerdown="onGripPointerDown(host, $event)"
                 >
-                  <GripVertical class="w-3.5 h-3.5" />
+                  <GripVertical class="w-3.5 h-3.5 pointer-events-none" />
                 </div>
               </td>
               <td class="py-3 px-4 font-medium text-white">
@@ -348,7 +342,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import type { HostItem } from '@/types'
 import { reorderVisibleHosts } from '@/utils/hostOrder'
 import {
@@ -408,6 +402,7 @@ const reorderTitle = computed(() => {
   return '拖拽调整本组顺序；其它分组在「全部服务器」里的位置不变'
 })
 
+const rootEl = ref<HTMLElement | null>(null)
 const draggingId = ref<string | null>(null)
 const overId = ref<string | null>(null)
 
@@ -417,46 +412,101 @@ const dragClass = (host: HostItem) => {
   return ''
 }
 
-const onGripDragStart = (host: HostItem, event: DragEvent) => {
-  if (!canReorder.value) {
-    event.preventDefault()
-    return
+// 不能用 HTML5 拖放。Windows 上 Tauri 的 dragDropEnabled（文件拖入上传要靠它）会接管
+// webview 的 drop，手柄一拖就变成禁止光标，drop 也到不了页面。排序只跟指针走。
+const REORDER_ARM_PX = 4
+const REORDER_GAP_PX = 24
+let reorderCleanup: (() => void) | null = null
+
+const targetIdAt = (x: number, y: number): string | null => {
+  const cards = rootEl.value?.querySelectorAll<HTMLElement>('[data-host-card]')
+  if (!cards || cards.length === 0) return null
+  let nearestId: string | null = null
+  let nearest = REORDER_GAP_PX
+  for (const card of cards) {
+    const id = card.dataset.hostId
+    if (!id) continue
+    const rect = card.getBoundingClientRect()
+    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return id
+    const cx = Math.min(Math.max(x, rect.left), rect.right)
+    const cy = Math.min(Math.max(y, rect.top), rect.bottom)
+    const dist = Math.hypot(x - cx, y - cy)
+    if (dist < nearest) {
+      nearest = dist
+      nearestId = id
+    }
   }
-  draggingId.value = host.id
-  const card = (event.currentTarget as HTMLElement | null)?.closest('[data-host-card]')
-  if (event.dataTransfer) {
-    event.dataTransfer.effectAllowed = 'move'
-    event.dataTransfer.setData('text/plain', host.id)
-    if (card) event.dataTransfer.setDragImage(card as Element, 28, 20)
-  }
+  return nearestId
 }
 
-const onDragOver = (host: HostItem, event: DragEvent) => {
-  if (!draggingId.value || draggingId.value === host.id) return
-  event.preventDefault()
-  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
-  overId.value = host.id
-}
-
-const onDrop = (host: HostItem, event: DragEvent) => {
-  event.preventDefault()
-  const fromId = draggingId.value
+const clearReorderGesture = () => {
+  reorderCleanup?.()
+  reorderCleanup = null
   draggingId.value = null
   overId.value = null
-  if (!fromId || fromId === host.id || !canReorder.value) return
+  document.body.classList.remove('snail-host-reordering')
+}
+
+const commitReorder = (x: number, y: number) => {
+  const fromId = draggingId.value
+  const toId = targetIdAt(x, y)
+  clearReorderGesture()
+  if (!fromId || !toId || fromId === toId || !canReorder.value) return
   const next = reorderVisibleHosts(
     props.hosts,
     filteredHosts.value.map(item => item.id),
     fromId,
-    host.id
+    toId
   )
   emit('reorder-hosts', next.map(item => item.id))
 }
 
-const onDragEnd = () => {
-  draggingId.value = null
-  overId.value = null
+const onGripPointerDown = (host: HostItem, event: PointerEvent) => {
+  if (!canReorder.value || event.button !== 0) return
+  event.preventDefault()
+  const handle = event.currentTarget
+  if (handle instanceof HTMLElement) {
+    try { handle.setPointerCapture(event.pointerId) } catch { /* 指针已失效时忽略，仍靠 window 监听收尾 */ }
+  }
+  const startX = event.clientX
+  const startY = event.clientY
+  let armed = false
+
+  const onMove = (e: PointerEvent) => {
+    if (!armed) {
+      if (Math.hypot(e.clientX - startX, e.clientY - startY) < REORDER_ARM_PX) return
+      armed = true
+      draggingId.value = host.id
+      document.body.classList.add('snail-host-reordering')
+    }
+    const id = targetIdAt(e.clientX, e.clientY)
+    overId.value = id && id !== host.id ? id : null
+  }
+  const onUp = (e: PointerEvent) => {
+    if (!armed) {
+      clearReorderGesture()
+      return
+    }
+    commitReorder(e.clientX, e.clientY)
+  }
+  const onCancel = () => {
+    clearReorderGesture()
+  }
+
+  reorderCleanup?.()
+  window.addEventListener('pointermove', onMove)
+  window.addEventListener('pointerup', onUp)
+  window.addEventListener('pointercancel', onCancel)
+  window.addEventListener('blur', onCancel)
+  reorderCleanup = () => {
+    window.removeEventListener('pointermove', onMove)
+    window.removeEventListener('pointerup', onUp)
+    window.removeEventListener('pointercancel', onCancel)
+    window.removeEventListener('blur', onCancel)
+  }
 }
+
+onUnmounted(clearReorderGesture)
 
 const getOsIcon = (os?: string) => {
   switch (os) {

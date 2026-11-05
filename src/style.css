@@ -82,3 +82,13 @@ kbd {
   font-family: "JetBrains Mono", monospace;
   box-shadow: inset 0 -1px 0 rgba(0, 0, 0, 0.3);
 }
+
+/* 主机排序是指针拖拽。盖住卡片和按钮自己的 cursor，并停掉悬停上浮，避免命中来回跳。 */
+body.snail-host-reordering,
+body.snail-host-reordering * {
+  cursor: grabbing !important;
+  user-select: none !important;
+}
+body.snail-host-reordering .host-card:hover {
+  transform: none;
+}
