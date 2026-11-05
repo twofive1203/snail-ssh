@@ -338,7 +338,7 @@ watch(
 
 const hostGroupId = (session: WorkspaceSession) => isHostSession(session) ? session.host.group : ''
 
-const emit = defineEmits<{
+defineEmits<{
   (e: 'open-palette'): void
   (e: 'toggle-transfers'): void
   (e: 'open-new-host'): void
