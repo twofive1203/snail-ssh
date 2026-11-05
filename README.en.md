@@ -18,7 +18,7 @@ built from v1.1.0 with `pnpm build:desktop`.
 
 ## What it does
 
-- Host inventory with groups, tags, search, jump-host chains of saved hosts (up to 8 hops), SOCKS5 / HTTP proxies, and local, remote, and dynamic port forwarding.
+- Host inventory with groups, tags, search, drag-to-reorder, jump-host chains of saved hosts (up to 8 hops), SOCKS5 / HTTP proxies, and local, remote, and dynamic port forwarding. Reordering inside a group only changes that group's slots in the full list. Search disables reordering.
 - OpenSSH `ssh_config` import and export. Export does not write passwords or private key material. `Match` and `Include` are not expanded.
 - A key vault for generating or importing ed25519 and RSA keys, plus a view of `known_hosts`.
 - An interactive terminal with a real PTY, snippets, command history, keyword highlighting, and optional session logs.

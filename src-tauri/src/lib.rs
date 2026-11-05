@@ -117,6 +117,12 @@ fn delete_host(id: String) -> Result<(), String> {
     storage::delete_host(&id)
 }
 
+/// 主机显示顺序就是 hosts.json 数组顺序。只重排已有记录，不触碰钥匙串。
+#[tauri::command]
+async fn reorder_hosts(ids: Vec<String>) -> Result<(), String> {
+    run_blocking(move || storage::reorder_hosts(&ids)).await
+}
+
 // ==========================================
 // 应用设置（终端字体/主题、片段、书签、分组）
 // ==========================================
@@ -841,6 +847,7 @@ pub fn run() {
             get_hosts,
             save_host,
             delete_host,
+            reorder_hosts,
             get_settings,
             save_settings,
             create_ssh_session,

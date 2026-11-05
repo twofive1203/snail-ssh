@@ -10,7 +10,15 @@
               共 {{ filteredHosts.length }} 台主机
             </span>
           </h1>
-          <p class="text-[11px] text-surface-subtle">统一管理集群资产、认证凭证及直连入口</p>
+          <p class="text-[11px] text-surface-subtle truncate">
+            {{ filteredHosts.length > 1
+              ? (searchQuery.trim()
+                ? '清空搜索后才能拖拽排序'
+                : (selectedGroup === 'all'
+                  ? '拖动手柄调整全部服务器的顺序'
+                  : '分组内拖拽不改变其它分组的位置'))
+              : '统一管理集群资产、认证凭证及直连入口' }}
+          </p>
         </div>
       </div>
 
@@ -103,7 +111,12 @@
         <div
           v-for="host in filteredHosts"
           :key="host.id"
+          data-host-card
           class="host-card min-w-0 rounded-xl border border-surface-border p-4 flex flex-col justify-between group shadow-glow-card"
+          :class="dragClass(host)"
+          @dragenter="onDragOver(host, $event)"
+          @dragover="onDragOver(host, $event)"
+          @drop="onDrop(host, $event)"
         >
           <!-- 头部信息 -->
           <div>
@@ -125,6 +138,20 @@
 
               <!-- 右侧更多操作 -->
               <div class="flex items-center gap-1 shrink-0">
+                <div
+                  v-if="showReorderGrip"
+                  :draggable="canReorder"
+                  class="p-1 rounded transition-colors"
+                  :class="canReorder
+                    ? 'cursor-grab active:cursor-grabbing text-slate-500 hover:text-slate-200 hover:bg-surface-highlight'
+                    : 'cursor-not-allowed text-slate-600'"
+                  :title="reorderTitle"
+                  @click.stop
+                  @dragstart="onGripDragStart(host, $event)"
+                  @dragend="onDragEnd"
+                >
+                  <GripVertical class="w-3.5 h-3.5" />
+                </div>
                 <button
                   @click.stop="$emit('edit-host', host)"
                   class="p-1 rounded text-surface-subtle hover:text-white hover:bg-surface-highlight transition-colors"
@@ -225,6 +252,7 @@
         <table class="w-full text-left text-xs border-collapse font-mono">
           <thead class="bg-surface-sidebar border-b border-surface-border text-[11px] text-slate-400 uppercase">
             <tr>
+              <th v-if="showReorderGrip" class="py-2.5 pl-3 pr-1 font-medium w-8"></th>
               <th class="py-2.5 px-4 font-medium">服务器 / 别名</th>
               <th class="py-2.5 px-4 font-medium">系统</th>
               <th class="py-2.5 px-4 font-medium">IP & 端口</th>
@@ -235,7 +263,31 @@
             </tr>
           </thead>
           <tbody class="divide-y divide-surface-border/40">
-            <tr v-for="host in filteredHosts" :key="host.id" class="hover:bg-surface-card/50 transition-colors">
+            <tr
+              v-for="host in filteredHosts"
+              :key="host.id"
+              data-host-card
+              class="hover:bg-surface-card/50 transition-colors"
+              :class="dragClass(host)"
+              @dragenter="onDragOver(host, $event)"
+              @dragover="onDragOver(host, $event)"
+              @drop="onDrop(host, $event)"
+            >
+              <td v-if="showReorderGrip" class="py-3 pl-3 pr-1">
+                <div
+                  :draggable="canReorder"
+                  class="p-1 rounded transition-colors"
+                  :class="canReorder
+                    ? 'cursor-grab active:cursor-grabbing text-slate-500 hover:text-slate-200 hover:bg-surface-highlight'
+                    : 'cursor-not-allowed text-slate-600'"
+                  :title="reorderTitle"
+                  @click.stop
+                  @dragstart="onGripDragStart(host, $event)"
+                  @dragend="onDragEnd"
+                >
+                  <GripVertical class="w-3.5 h-3.5" />
+                </div>
+              </td>
               <td class="py-3 px-4 font-medium text-white">
                 <div class="flex items-center gap-2 min-w-0">
                   <span class="w-2 h-2 shrink-0 rounded-full" :class="statusDotClass(host)" :title="statusTitle(host)"></span>
@@ -298,6 +350,7 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import type { HostItem } from '@/types'
+import { reorderVisibleHosts } from '@/utils/hostOrder'
 import {
   Search,
   LayoutGrid,
@@ -313,7 +366,8 @@ import {
   Box,
   HardDrive,
   Command,
-  Server
+  Server,
+  GripVertical
 } from 'lucide-vue-next'
 
 const props = defineProps<{
@@ -321,13 +375,14 @@ const props = defineProps<{
   selectedGroup: string
 }>()
 
-defineEmits<{
+const emit = defineEmits<{
   (e: 'connect-ssh', host: HostItem): void
   (e: 'connect-sftp', host: HostItem): void
   (e: 'edit-host', host: HostItem): void
   (e: 'delete-host', host: HostItem): void
   (e: 'open-new-host'): void
   (e: 'import-export'): void
+  (e: 'reorder-hosts', ids: string[]): void
 }>()
 
 const layout = ref<'grid' | 'list'>('grid')
@@ -344,6 +399,64 @@ const filteredHosts = computed(() => {
     return matchGroup && matchQuery
   })
 })
+
+const showReorderGrip = computed(() => filteredHosts.value.length > 1)
+const canReorder = computed(() => showReorderGrip.value && searchQuery.value.trim() === '')
+const reorderTitle = computed(() => {
+  if (searchQuery.value.trim()) return '清空搜索后才能拖拽排序'
+  if (props.selectedGroup === 'all') return '拖拽调整全部服务器的顺序'
+  return '拖拽调整本组顺序；其它分组在「全部服务器」里的位置不变'
+})
+
+const draggingId = ref<string | null>(null)
+const overId = ref<string | null>(null)
+
+const dragClass = (host: HostItem) => {
+  if (draggingId.value === host.id) return 'opacity-40'
+  if (overId.value === host.id && draggingId.value) return 'bg-brand-500/10 ring-1 ring-inset ring-brand-500/60'
+  return ''
+}
+
+const onGripDragStart = (host: HostItem, event: DragEvent) => {
+  if (!canReorder.value) {
+    event.preventDefault()
+    return
+  }
+  draggingId.value = host.id
+  const card = (event.currentTarget as HTMLElement | null)?.closest('[data-host-card]')
+  if (event.dataTransfer) {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData('text/plain', host.id)
+    if (card) event.dataTransfer.setDragImage(card as Element, 28, 20)
+  }
+}
+
+const onDragOver = (host: HostItem, event: DragEvent) => {
+  if (!draggingId.value || draggingId.value === host.id) return
+  event.preventDefault()
+  if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+  overId.value = host.id
+}
+
+const onDrop = (host: HostItem, event: DragEvent) => {
+  event.preventDefault()
+  const fromId = draggingId.value
+  draggingId.value = null
+  overId.value = null
+  if (!fromId || fromId === host.id || !canReorder.value) return
+  const next = reorderVisibleHosts(
+    props.hosts,
+    filteredHosts.value.map(item => item.id),
+    fromId,
+    host.id
+  )
+  emit('reorder-hosts', next.map(item => item.id))
+}
+
+const onDragEnd = () => {
+  draggingId.value = null
+  overId.value = null
+}
 
 const getOsIcon = (os?: string) => {
   switch (os) {

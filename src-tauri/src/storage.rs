@@ -475,6 +475,44 @@ pub fn delete_host(id: &str) -> Result<(), String> {
     persist_hosts(&list)
 }
 
+/// 按前端给出的 id 顺序重排磁盘上的主机列表。
+/// 读的是未回填钥匙串的磁盘副本，避免把凭证再写回 hosts.json。
+/// 顺序里没有的主机（排序期间新保存的）按原相对顺序留在末尾，不会被丢掉。
+pub fn reorder_hosts(order: &[String]) -> Result<(), String> {
+    if order.is_empty() {
+        return Ok(());
+    }
+    let list = load_hosts_outcome().hosts;
+    if list.is_empty() {
+        return Ok(());
+    }
+    let sorted = reorder_host_list(list, order);
+    persist_hosts(&sorted)
+}
+
+/// 空顺序是无操作：不能因为前端传了空数组就把主机文件清空。
+fn reorder_host_list(list: Vec<HostItem>, order: &[String]) -> Vec<HostItem> {
+    if order.is_empty() || list.len() < 2 {
+        return list;
+    }
+    let mut rank: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (index, id) in order.iter().enumerate() {
+        rank.entry(id.as_str()).or_insert(index);
+    }
+    let mut indexed: Vec<(usize, HostItem)> = list.into_iter().enumerate().collect();
+    indexed.sort_by(|(left_index, left), (right_index, right)| {
+        match (rank.get(left.id.as_str()), rank.get(right.id.as_str())) {
+            (Some(left_rank), Some(right_rank)) => {
+                left_rank.cmp(right_rank).then(left_index.cmp(right_index))
+            }
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (None, None) => left_index.cmp(right_index),
+        }
+    });
+    indexed.into_iter().map(|(_, host)| host).collect()
+}
+
 fn persist_hosts(list: &[HostItem]) -> Result<(), String> {
     let result = persist_hosts_to_dir(&app_data_dir(), list);
     let mut state = health_state().lock();
@@ -798,5 +836,19 @@ mod tests {
         // 前端类型是可选字段，None 必须整个键缺失而不是 null
         assert!(value.get("hostsFileError").is_none());
         assert!(value.get("restoredFromBackup").is_none());
+    }
+
+    #[test]
+    fn reorder_places_requested_ids_first_and_keeps_unknown_hosts() {
+        let list = vec![sample_host("a"), sample_host("b"), sample_host("c")];
+        let sorted = reorder_host_list(list, &["c".into(), "a".into(), "missing".into()]);
+        assert_eq!(host_ids(&sorted), vec!["c", "a", "b"]);
+    }
+
+    #[test]
+    fn reorder_empty_order_does_not_clear_hosts() {
+        let list = vec![sample_host("a"), sample_host("b")];
+        let sorted = reorder_host_list(list, &[]);
+        assert_eq!(host_ids(&sorted), vec!["a", "b"]);
     }
 }

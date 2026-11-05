@@ -61,31 +61,9 @@
       </button>
     </div>
 
-    <!-- 分组过滤器 (Host Groups)：分组与颜色来自设置中心 -->
+    <!-- 分组过滤器 (Host Groups)：分组与颜色来自设置中心。
+         主机分组和安全扩展是筛选/工具入口，放在快捷入口之上；最近连接仍在同一滚动区。 -->
     <div class="flex-1 overflow-y-auto px-3 py-3 space-y-4 custom-scrollbar">
-      <!-- 快捷入口（最近连接）：使用频率最高的入口，必须放在不需滚动就能看到的位置。
-           之前排在分组和扩展之后，820px 高的窗口里直接被底部页脚裁掉半张卡片。 -->
-      <div>
-        <div class="text-[11px] font-semibold text-slate-500 tracking-wider uppercase px-2 mb-2 font-mono">快捷入口</div>
-        <div class="space-y-1">
-          <div
-            v-for="item in recentHosts"
-            :key="item.id"
-            @click="$emit('connect-host', item)"
-            class="p-2 rounded-lg bg-surface-card/60 hover:bg-surface-card border border-surface-border/50 hover:border-brand-500/30 cursor-pointer transition-all flex items-center justify-between"
-          >
-            <div class="truncate pr-1">
-              <div class="text-xs font-medium text-slate-200 truncate">{{ item.name }}</div>
-              <div class="text-[10px] font-mono text-slate-500">{{ item.host }}:{{ item.port }}</div>
-            </div>
-            <span class="w-2 h-2 rounded-full shrink-0" :class="groupColorOf(groupById(item.group).color).dot"></span>
-          </div>
-          <div v-if="recentHosts.length === 0" class="px-2.5 py-1.5 text-[11px] text-slate-500">
-            暂无最近连接
-          </div>
-        </div>
-      </div>
-
       <div>
         <div class="flex items-center justify-between px-2 mb-2">
           <span class="text-[11px] font-semibold text-slate-500 tracking-wider uppercase font-mono">主机分组</span>
@@ -175,6 +153,27 @@
               <span>端口转发 & 隧道</span>
             </span>
           </button>
+        </div>
+      </div>
+
+      <div>
+        <div class="text-[11px] font-semibold text-slate-500 tracking-wider uppercase px-2 mb-2 font-mono">快捷入口</div>
+        <div class="space-y-1">
+          <div
+            v-for="item in recentHosts"
+            :key="item.id"
+            @click="$emit('connect-host', item)"
+            class="p-2 rounded-lg bg-surface-card/60 hover:bg-surface-card border border-surface-border/50 hover:border-brand-500/30 cursor-pointer transition-all flex items-center justify-between"
+          >
+            <div class="truncate pr-1">
+              <div class="text-xs font-medium text-slate-200 truncate">{{ item.name }}</div>
+              <div class="text-[10px] font-mono text-slate-500">{{ item.host }}:{{ item.port }}</div>
+            </div>
+            <span class="w-2 h-2 rounded-full shrink-0" :class="groupColorOf(groupById(item.group).color).dot"></span>
+          </div>
+          <div v-if="recentHosts.length === 0" class="px-2.5 py-1.5 text-[11px] text-slate-500">
+            暂无最近连接
+          </div>
         </div>
       </div>
 

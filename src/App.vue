@@ -47,6 +47,7 @@
             @delete-host="handleDeleteHost"
             @open-new-host="openNewHostModal"
             @import-export="importOpen = true"
+            @reorder-hosts="handleReorderHosts"
           />
           <LocalFolderManager
             v-show="assetPage === 'local-folders'"
@@ -218,6 +219,7 @@ import {
   getHostsApi,
   saveHostApi,
   deleteHostApi,
+  reorderHostsApi,
   createSshSessionApi,
   onSshAuthPrompt,
   onForwardStatus,
@@ -475,6 +477,30 @@ const handleSidebarSwitchView = (v: string) => {
 // 加载服务器数据
 const loadHosts = async () => {
   hosts.value = await getHostsApi()
+}
+
+/** 拖拽排序：先改内存里的数组，再把 id 顺序写回 hosts.json。失败则还原。 */
+const handleReorderHosts = async (ids: string[]) => {
+  const previous = hosts.value.slice()
+  const byId = new Map(previous.map(host => [host.id, host]))
+  const next: HostItem[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    const host = byId.get(id)
+    if (!host || seen.has(id)) continue
+    next.push(host)
+    seen.add(id)
+  }
+  for (const host of previous) {
+    if (!seen.has(host.id)) next.push(host)
+  }
+  hosts.value = next
+  try {
+    await reorderHostsApi(next.map(host => host.id))
+  } catch (err) {
+    hosts.value = previous
+    triggerToast(`保存主机顺序失败: ${err}`, 'error')
+  }
 }
 
 // ==========================================

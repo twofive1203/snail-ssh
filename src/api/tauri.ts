@@ -182,6 +182,28 @@ export async function saveHostApi(host: HostItem): Promise<void> {
   localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(list))
 }
 
+/** 按 id 顺序重排已保存主机。未出现的 id 保留原相对顺序并留在末尾。 */
+export async function reorderHostsApi(ids: string[]): Promise<void> {
+  if (isTauri()) {
+    await invoke('reorder_hosts', { ids })
+    return
+  }
+  const list = await getHostsApi()
+  const byId = new Map(list.map(host => [host.id, host]))
+  const next: HostItem[] = []
+  const seen = new Set<string>()
+  for (const id of ids) {
+    const host = byId.get(id)
+    if (!host || seen.has(id)) continue
+    next.push(host)
+    seen.add(id)
+  }
+  for (const host of list) {
+    if (!seen.has(host.id)) next.push(host)
+  }
+  localStorage.setItem(MOCK_STORAGE_KEY, JSON.stringify(next))
+}
+
 export async function deleteHostApi(id: string): Promise<void> {
   if (isTauri()) {
     try {
