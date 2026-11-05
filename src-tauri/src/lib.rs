@@ -8,6 +8,7 @@ mod model;
 mod net;
 mod rt;
 mod settings;
+mod shell_menu;
 mod sftp;
 mod sftp_compat;
 mod ssh;
@@ -806,21 +807,41 @@ fn submit_ssh_auth_prompt(request_id: String, responses: Option<Vec<String>>) ->
     authprompt::submit(&request_id, responses)
 }
 
+#[tauri::command]
+async fn shell_menu_status() -> Result<shell_menu::ShellMenuStatus, String> {
+    run_blocking(|| Ok(shell_menu::status())).await
+}
+
+#[tauri::command]
+async fn set_shell_menu_enabled(enabled: bool) -> Result<shell_menu::ShellMenuStatus, String> {
+    run_blocking(move || shell_menu::set_enabled(enabled)).await
+}
+
+#[tauri::command]
+fn take_explorer_launch_notices(
+    queue: State<'_, shell_menu::ExplorerLaunchQueue>,
+) -> Vec<shell_menu::ExplorerLaunchNotice> {
+    queue.take_all()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
         // single-instance 必须是第一个注册的插件：它要在其它插件和 setup 之前拦下第二个实例，
         // 否则双开会同时写 hosts.json / settings.json。
-        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
-            // 二次启动只负责唤回；找不到主窗口就静默跳过，不能 unwrap 把已有会话带走
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // 二次启动只负责唤回，并把资源管理器传来的 --open-folder 交给已有窗口。
+            // 找不到主窗口就静默跳过，不能 unwrap 把已有会话带走。
             if let Some(window) = app.get_webview_window("main") {
                 let _ = window.unminimize();
                 let _ = window.show();
                 let _ = window.set_focus();
             }
+            shell_menu::deliver(&app, argv);
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(SshManager::new())
+        .manage(shell_menu::ExplorerLaunchQueue::default())
         .manage(local_shell::LocalShellManager::new())
         .manage(TransferRegistry::new())
         .manage(TunnelManager::new())
@@ -841,6 +862,8 @@ pub fn run() {
             // 前端不再为每个会话各开一条 setInterval。幂等，重复调用无副作用。
             app.state::<SshManager>()
                 .start_metrics_watcher(app.handle().clone());
+            // 窗口还没出来时就把启动参数放进队列。前端订阅不上这次事件，改为进来之后取走。
+            shell_menu::deliver(app.handle(), std::env::args());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -907,6 +930,9 @@ pub fn run() {
             list_known_hosts,
             delete_known_host,
             submit_ssh_auth_prompt,
+            shell_menu_status,
+            set_shell_menu_enabled,
+            take_explorer_launch_notices,
         ])
         .run(tauri::generate_context!())
         .expect("运行 SnailSSH 客户端失败");

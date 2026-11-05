@@ -417,3 +417,19 @@ export interface StorageHealth {
   /** 现存备份数量（用于设置中心展示「已保留 N 份自动备份」） */
   backupCount: number
 }
+
+/**
+ * 资源管理器右键菜单的真实状态。不写入 settings.json。
+ * enabled 表示两条菜单都指向当前这个 exe；installed 表示注册表里还有残留。
+ */
+export interface ShellMenuStatus {
+  supported: boolean
+  enabled: boolean
+  installed: boolean
+  note: string
+}
+
+/** 资源管理器启动参数。前端取走后才打开本地终端，避免窗口还没就绪时丢掉路径。 */
+export type ExplorerLaunchNotice =
+  | { kind: 'open'; path: string }
+  | { kind: 'error'; message: string }

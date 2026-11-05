@@ -18,7 +18,9 @@ import type {
   SshKeyInfo,
   StorageHealth,
   TrustedEndpoint,
-  TunnelStatus
+  TunnelStatus,
+  ShellMenuStatus,
+  ExplorerLaunchNotice
 } from '@/types'
 import { buildSshConfig } from '@/utils/connectConfig'
 
@@ -370,6 +372,35 @@ export async function onLocalClosed(sessionId: string, callback: (reason: string
   return await listen<string>(`local-closed-${sessionId}`, (event) => {
     callback(event.payload)
   })
+}
+
+const BROWSER_SHELL_MENU: ShellMenuStatus = {
+  supported: false,
+  enabled: false,
+  installed: false,
+  note: '浏览器预览不能修改系统右键菜单，请在桌面客户端里操作。'
+}
+
+/** 读注册表，不读 settings.json。浏览器预览固定为不支持。 */
+export async function getShellMenuStatusApi(): Promise<ShellMenuStatus> {
+  if (!isTauri()) return { ...BROWSER_SHELL_MENU }
+  return await invoke<ShellMenuStatus>('shell_menu_status')
+}
+
+export async function setShellMenuEnabledApi(enabled: boolean): Promise<ShellMenuStatus> {
+  if (!isTauri()) throw new Error('浏览器预览不能修改系统右键菜单')
+  return await invoke<ShellMenuStatus>('set_shell_menu_enabled', { enabled })
+}
+
+export async function takeExplorerLaunchNoticesApi(): Promise<ExplorerLaunchNotice[]> {
+  if (!isTauri()) return []
+  return await invoke<ExplorerLaunchNotice[]>('take_explorer_launch_notices')
+}
+
+/** 载荷是空的。路径在后端队列里，避免事件和启动取队列各处理一次。 */
+export async function onExplorerLaunch(callback: () => void): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {}
+  return await listen('explorer-launch', () => callback())
 }
 
 export async function setLocalSessionLoggingApi(sessionId: string, enabled: boolean, label: string): Promise<string | null> {

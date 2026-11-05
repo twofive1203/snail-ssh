@@ -155,7 +155,7 @@
     <!-- 弹窗 4: 应用内确认 / 文本输入（替代原生 confirm / prompt） -->
     <DialogHost />
 
-    <!-- 弹窗 5: 设置中心（终端外观 / 片段 / 书签 / 分组 / 快捷键） -->
+    <!-- 弹窗 5: 设置中心（终端外观 / 片段 / 书签 / 分组 / 右键菜单 / 快捷键） -->
     <SettingsModal
       :open="settingsOpen"
       :initial-tab="settingsTab"
@@ -213,7 +213,7 @@ import { loadSettings, groupById, settings } from '@/composables/useAppSettings'
 import type { AuthPromptEvent, FileDragDropEvent, HostItem, HostSession, LocalFolderItem, LocalWorkspace as LocalWorkspaceSession, RemoteFileRef, SftpFileItem, TerminalTab, TransferContext, TransferTask, ToastMessage, TrustedEndpoint, WorkspaceSession } from '@/types'
 import { isHostSession, isLocalWorkspace } from '@/types'
 import { splitShellArgs } from '@/utils/shellArgs'
-import { LOCAL_HOME_FOLDER_ID } from '@/utils/localFolder'
+import { LOCAL_HOME_FOLDER_ID, folderLabelFromPath, pathCompareKey, sameLocalPath } from '@/utils/localFolder'
 import { parseHostKeyError } from '@/utils/hostKey'
 import {
   getHostsApi,
@@ -227,6 +227,8 @@ import {
   closeSshSessionApi,
   createLocalSessionApi,
   closeLocalSessionApi,
+  onExplorerLaunch,
+  takeExplorerLaunchNoticesApi,
   probeHostInfoApi,
   sftpUploadPathApi,
   sftpDownloadPathApi,
@@ -329,6 +331,7 @@ const importOpen = ref(false)
 const authPrompt = ref<AuthPromptEvent | null>(null)
 let authUnlisten: (() => void) | undefined
 let forwardUnlisten: (() => void) | undefined
+let explorerUnlisten: (() => void) | undefined
 
 // Toast 状态
 const toastList = ref<ToastMessage[]>([])
@@ -718,7 +721,12 @@ let openingLocalFolder = false
 const openLocalTarget = async (target: { folderId: string; title: string; cwd: string | null }, forceNew = false) => {
   const existing = sessions.value.find(isLocalWorkspace)
   if (!forceNew && existing) {
-    const index = lastLocalTabIndex(existing, target.folderId)
+    // 目录列表和资源管理器右键用的 folderId 不同，同一路径只聚焦已有标签。
+    const wanted = target.cwd?.trim() || ''
+    const byPath = wanted
+      ? existing.terminalTabs.findIndex(tab => tab.cwd && sameLocalPath(tab.cwd, wanted))
+      : -1
+    const index = byPath >= 0 ? byPath : lastLocalTabIndex(existing, target.folderId)
     if (index >= 0) {
       existing.activeTerminalIndex = index
       activeSessionId.value = existing.id
@@ -1541,6 +1549,60 @@ const useVaultKey = async (path: string) => {
   }
 }
 
+/** 资源管理器可能在本地终端还在创建时又点一次。等上一轮结束再开，避免被 openingLocalFolder 直接丢掉。 */
+const waitLocalOpenIdle = async () => {
+  for (let i = 0; i < 200 && openingLocalFolder; i++) {
+    await new Promise(resolve => setTimeout(resolve, 30))
+  }
+}
+
+const openExplorerFolder = async (path: string) => {
+  const trimmed = path.trim()
+  if (!trimmed) return
+  await waitLocalOpenIdle()
+  const existing = sessions.value.find(isLocalWorkspace)
+  if (existing) {
+    const index = existing.terminalTabs.findIndex(tab =>
+      (tab.cwd && sameLocalPath(tab.cwd, trimmed)) || tab.folderId === `explorer:${pathCompareKey(trimmed)}`
+    )
+    if (index >= 0) {
+      existing.activeTerminalIndex = index
+      activeSessionId.value = existing.id
+      return
+    }
+  }
+  await openLocalTarget({
+    folderId: `explorer:${pathCompareKey(trimmed)}`,
+    title: folderLabelFromPath(trimmed),
+    cwd: trimmed
+  })
+}
+
+let flushingExplorer = false
+let explorerFlushAgain = false
+const flushExplorerLaunches = async () => {
+  if (flushingExplorer) {
+    explorerFlushAgain = true
+    return
+  }
+  flushingExplorer = true
+  try {
+    do {
+      explorerFlushAgain = false
+      const notices = await takeExplorerLaunchNoticesApi()
+      for (const notice of notices) {
+        if (notice.kind === 'error') {
+          triggerToast(notice.message, 'error')
+          continue
+        }
+        await openExplorerFolder(notice.path)
+      }
+    } while (explorerFlushAgain)
+  } finally {
+    flushingExplorer = false
+  }
+}
+
 onMounted(async () => {
   // 设置要先于主机列表加载：分组颜色/名称参与首屏渲染，晚到会闪一下默认值
   await loadSettings()
@@ -1552,6 +1614,9 @@ onMounted(async () => {
     forwardUnlisten = await onForwardStatus((payload) => {
       for (const note of payload.notes || []) triggerToast(note, note.includes('失败') ? 'warning' : 'info')
     })
+    // 先订阅再取队列：启动参数在窗口出来前就放进去了，单靠事件会丢。
+    explorerUnlisten = await onExplorerLaunch(() => { void flushExplorerLaunches() })
+    await flushExplorerLaunches()
   }
   triggerToast('SnailSSH 桌面客户端已就绪！支持 Ctrl+K 全局搜索、Ctrl+, 设置中心', 'success')
 })
@@ -1561,6 +1626,7 @@ onBeforeUnmount(() => {
   dragUnlisten?.()
   authUnlisten?.()
   forwardUnlisten?.()
+  explorerUnlisten?.()
   if (authPrompt.value) submitSshAuthPromptApi(authPrompt.value.requestId, null).catch(() => {})
   if (!isTauri()) return
   for (const s of sessions.value) {

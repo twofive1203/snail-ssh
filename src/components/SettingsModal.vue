@@ -500,6 +500,61 @@
             </section>
           </template>
 
+          <!-- ============ 右键菜单 ============ -->
+          <template v-else-if="activeTab === 'shell'">
+            <section class="space-y-3">
+              <div>
+                <h3 class="text-xs font-semibold text-slate-200">鼠标右键菜单</h3>
+                <p class="text-[10px] text-slate-500 leading-relaxed mt-1">
+                  启用后，资源管理器里右键文件夹，或在文件夹空白处右键，会出现「在 SnailSSH 中打开」。
+                  点击后用本地终端进入该目录；同一个目录已经打开就只聚焦，不会写入左侧目录列表，也不进 settings.json。
+                </p>
+              </div>
+
+              <div v-if="!shellMenu" class="text-[11px] text-slate-500 py-6 text-center border border-dashed border-surface-border rounded-lg">
+                正在读取右键菜单…
+              </div>
+
+              <template v-else>
+                <div class="flex items-start gap-2.5 p-2.5 rounded-lg bg-surface-card/60 border border-surface-border">
+                  <span
+                    class="mt-1 w-2 h-2 rounded-full shrink-0"
+                    :class="shellMenu.enabled ? 'bg-emerald-500' : shellMenu.installed ? 'bg-amber-400' : 'bg-slate-500'"
+                  ></span>
+                  <div class="space-y-1">
+                    <p class="text-[11px] text-slate-200">
+                      {{ shellMenu.enabled ? '已启用' : shellMenu.installed ? '未指向当前程序' : '未启用' }}
+                    </p>
+                    <p v-if="shellMenu.note" class="text-[10px] text-slate-400 leading-relaxed">{{ shellMenu.note }}</p>
+                    <p v-if="shellMenu.supported" class="text-[10px] text-slate-500 leading-relaxed">
+                      写在当前用户注册表，不需要管理员。Windows 11 的新式菜单默认不显示这项，要点「显示更多选项」，或按住 Shift 再右键。
+                      关闭后再启用，会把菜单改到当前正在运行的这个程序。
+                    </p>
+                  </div>
+                </div>
+
+                <div v-if="shellMenu.supported" class="flex items-center gap-2">
+                  <button
+                    v-if="!shellMenu.enabled"
+                    @click="setShellMenu(true)"
+                    :disabled="shellMenuLoading"
+                    class="px-3 py-1.5 rounded-lg bg-brand-500 hover:bg-brand-600 text-slate-950 font-semibold text-[11px] transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    启用
+                  </button>
+                  <button
+                    v-if="shellMenu.enabled || shellMenu.installed"
+                    @click="setShellMenu(false)"
+                    :disabled="shellMenuLoading"
+                    class="px-3 py-1.5 rounded-lg bg-surface-card hover:bg-surface-elevated border border-surface-border text-[11px] text-slate-300 hover:text-white transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                  >
+                    关闭
+                  </button>
+                </div>
+              </template>
+            </section>
+          </template>
+
           <!-- ============ 快捷键 ============ -->
           <template v-else>
             <section class="space-y-2">
@@ -530,6 +585,7 @@
                 <li>~/.snail-ssh/hosts.json <span class="text-slate-600 font-sans">— 主机资产（凭证在系统钥匙串）</span></li>
                 <li>~/.snail-ssh/history.json <span class="text-slate-600 font-sans">— 命令历史</span></li>
                 <li>~/.snail-ssh/logs/ <span class="text-slate-600 font-sans">— 会话日志</span></li>
+                <li>HKCU\…\Directory\shell\SnailSSH <span class="text-slate-600 font-sans">— 资源管理器右键，不在 settings.json</span></li>
               </ul>
             </section>
           </template>
@@ -558,7 +614,7 @@
 
 <script setup lang="ts">
 import { ref, computed, watch, onMounted, onBeforeUnmount } from 'vue'
-import { Settings, X, Plus, Trash2, ChevronUp, ChevronDown, RotateCcw, TerminalSquare, Zap, Bookmark, Layers, Keyboard, ShieldAlert, DatabaseBackup, RefreshCw } from 'lucide-vue-next'
+import { Settings, X, Plus, Trash2, ChevronUp, ChevronDown, RotateCcw, TerminalSquare, Zap, Bookmark, Layers, Keyboard, ShieldAlert, DatabaseBackup, RefreshCw, MousePointerClick } from 'lucide-vue-next'
 import {
   settings,
   TERMINAL_THEMES,
@@ -568,8 +624,8 @@ import {
   flushSettings
 } from '@/composables/useAppSettings'
 import { confirmDialog, dialogState } from '@/composables/useDialog'
-import { getStorageHealthApi } from '@/api/tauri'
-import type { StorageHealth } from '@/types'
+import { getStorageHealthApi, getShellMenuStatusApi, setShellMenuEnabledApi } from '@/api/tauri'
+import type { ShellMenuStatus, StorageHealth } from '@/types'
 
 const props = defineProps<{ open: boolean; initialTab?: string }>()
 const emit = defineEmits<{
@@ -583,6 +639,7 @@ const tabs = [
   { key: 'bookmarks', label: '目录书签', icon: Bookmark },
   { key: 'groups', label: '主机分组', icon: Layers },
   { key: 'security', label: '存储与安全', icon: ShieldAlert },
+  { key: 'shell', label: '右键菜单', icon: MousePointerClick },
   { key: 'shortcuts', label: '快捷键', icon: Keyboard }
 ] as const
 
@@ -632,6 +689,8 @@ const fontFamilyInput = computed({
 // 存储健康状态：null 同时代表「浏览器预览 / 后端未注册命令 / 尚未拉取」，一律按未知展示
 const storageHealth = ref<StorageHealth | null>(null)
 const healthLoading = ref(false)
+const shellMenu = ref<ShellMenuStatus | null>(null)
+const shellMenuLoading = ref(false)
 
 const refreshStorageHealth = async () => {
   if (healthLoading.value) return
@@ -718,9 +777,32 @@ watch(() => props.open, (val) => {
   }
 })
 
-// 只在真正看到该分区时拉一次，避免打开设置就无条件 invoke；刷新靠「重新检测」按钮
+const refreshShellMenu = async () => {
+  try {
+    shellMenu.value = await getShellMenuStatusApi()
+  } catch (e: any) {
+    emit('toast', `读取右键菜单失败: ${e?.message || e}`, 'error')
+  }
+}
+
+const setShellMenu = async (enabled: boolean) => {
+  if (shellMenuLoading.value) return
+  shellMenuLoading.value = true
+  try {
+    shellMenu.value = await setShellMenuEnabledApi(enabled)
+    emit('toast', enabled ? '已添加「在 SnailSSH 中打开」' : '已移除鼠标右键菜单', 'success')
+  } catch (e: any) {
+    emit('toast', `${enabled ? '启用' : '关闭'}失败: ${e?.message || e}`, 'error')
+    await refreshShellMenu()
+  } finally {
+    shellMenuLoading.value = false
+  }
+}
+
+// 存储状态只在第一次看到该分区时拉。右键菜单每次进入都读注册表，避免和系统里的键不一致。
 watch([() => props.open, activeTab], ([open, tab]) => {
   if (open && tab === 'security' && !storageHealth.value) void refreshStorageHealth()
+  if (open && tab === 'shell') void refreshShellMenu()
 })
 
 onMounted(() => window.addEventListener('keydown', onKeydown))
