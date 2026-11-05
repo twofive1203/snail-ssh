@@ -203,11 +203,12 @@
           <Square v-else class="w-3 h-3 stroke-[1.2]" />
         </button>
 
-        <!-- 关闭窗口 -->
+        <!-- 沿用最早红点按钮的「关闭/最小化」：收到任务栏，不结束进程。
+             真正退出走任务栏右键关闭或 Alt+F4。 -->
         <button
           @click="closeWindow"
-          class="w-11 h-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-[#e81123] active:bg-[#c4101e] transition-colors"
-          title="关闭窗口"
+          class="w-11 h-full flex items-center justify-center text-slate-400 hover:text-white hover:bg-white/10 active:bg-white/15 transition-colors"
+          title="最小化到任务栏"
         >
           <X class="w-4 h-4" />
         </button>
@@ -387,7 +388,7 @@ const toggleMaximize = async () => {
 }
 
 const closeWindow = () => {
-  emit('close-window')
+  void minimizeWindow()
 }
 
 const handleHeaderDblClick = (e: MouseEvent) => {

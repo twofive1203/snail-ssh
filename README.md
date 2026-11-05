@@ -116,6 +116,7 @@
 * SSH 栈已从 libssh2 换成 russh：Windows 上也支持 ed25519 / OpenSSH 证书主机密钥（旧版只支持 RSA 主机密钥，遇到仅提供证书主机密钥的服务器会握手失败）。证书主机密钥会先校验 CA 签名，再按 `~/.ssh/known_hosts` 中的裸公钥或 `@cert-authority` 记录决定是否信任；带有未执行的 critical options（如 `source-address`）直接拒绝。`@revoked` 一律拒绝。`HashKnownHosts` 的 `|1|` 行会做 HMAC-SHA1 比对。不带端口的通配符只匹配 22 端口。确认更换密钥时只删除该主机的普通公钥行，不会删掉 CA 或吊销行。
 * 「SSH Agent」认证在 Windows 上只支持 Pageant（russh 的 Unix socket 代理仅 Unix 编译）；本机 OpenSSH 的 `ssh-agent` 服务未运行时该方式会失败，建议改用私钥认证，私钥填绝对路径（例如 `C:\Users\<用户名>\.ssh\id_rsa`）。
 * 应用加了单实例保护：再次启动只会唤回已有窗口（还原最小化并聚焦），不会再开第二个进程。因此「双开两个窗口分别连不同主机」目前不支持。
+* 右上角的 X 只把窗口最小化到任务栏，不退出进程。要退出请在任务栏图标上右键关闭，或按 Alt+F4。中间的减号按钮同样是最小化。
 * 认证前会先尝试 `none`（与 OpenSSH 行为一致）：部分网关（用户名即连接令牌）不需要任何凭证即可登录。
 * 在线编辑器的高亮和折叠在本地完成，不连接语言服务器。认不出的后缀按纯文本显示，仍可用缩进或括号折叠。混合换行（同一文件里既有 LF 又有 CRLF）保存时会规范为 LF。
 * 远端探测脚本依赖 Linux 常见命令（`/etc/os-release`、`free`、`df`、`/proc/stat`），非 Linux 主机的 CPU/内存指标可能采集不到。
