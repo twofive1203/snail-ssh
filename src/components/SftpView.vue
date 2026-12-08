@@ -274,10 +274,10 @@
             <td class="py-2.5 px-4 text-center" @click.stop>
               <div class="flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
-                  v-if="file.editable"
+                  v-if="!file.isDir"
                   @click="$emit('edit-file', joinPath(currentPath, file.name))"
                   class="p-1 rounded hover:bg-surface-elevated text-brand-400 hover:text-brand-300"
-                  title="在线实时编辑"
+                  title="使用内置编辑器打开"
                 >
                   <Edit3 class="w-3.5 h-3.5" />
                 </button>
@@ -777,8 +777,10 @@ const fileMenuItems = computed<ContextMenuItem[]>(() => {
   const file = fileMenu.value.target
   if (!file) return []
   const items: ContextMenuItem[] = []
+  if (!file.isDir) {
+    items.push({ key: 'edit', label: '使用内置编辑器打开', icon: Edit3 })
+  }
   items.push({ key: 'download', label: file.isDir ? '下载整个目录' : '下载到本地', icon: Download })
-  if (!file.isDir && file.editable) items.push({ key: 'edit', label: '在线编辑', icon: Edit3 })
   items.push({ divider: true })
   items.push({ key: 'rename', label: '重命名', icon: Compass })
   items.push({ key: 'chmod', label: '修改权限', icon: Lock })

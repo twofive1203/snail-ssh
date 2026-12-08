@@ -465,10 +465,8 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
 
   const items: ContextMenuItem[] = []
   if (!node.isDir) {
+    items.push({ key: 'edit', label: '使用内置编辑器打开', icon: Edit3 })
     items.push({ key: 'download', label: '下载到本地', icon: Download })
-    if (node.editable) {
-      items.push({ key: 'edit', label: '在线编辑代码', icon: Edit3 })
-    }
   } else {
     items.push({ key: 'download-dir', label: '下载整个目录', icon: Download })
     items.push({ key: 'open-term', label: '在右侧终端打开', icon: Terminal })

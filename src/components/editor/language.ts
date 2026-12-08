@@ -47,6 +47,17 @@ function stream(parser: Parameters<typeof StreamLanguage.define>[0], label: stri
   }
 }
 
+const SHELL_DOTFILES = new Set([
+  '.bashrc',
+  '.bash_profile',
+  '.bash_logout',
+  '.bash_aliases',
+  '.zshrc',
+  '.zprofile',
+  '.zshenv',
+  '.profile',
+])
+
 /** 按路径和内容选高亮。内容只用于 .conf 这种后缀无法区分 nginx / ini 的情况。 */
 export function resolveEditorLanguage(path: string, content: string): EditorLanguage {
   const name = fileName(path)
@@ -55,6 +66,9 @@ export function resolveEditorLanguage(path: string, content: string): EditorLang
   }
   if (name === '.env' || name.startsWith('.env.') || name.endsWith('.env')) {
     return stream(properties, 'ENV')
+  }
+  if (SHELL_DOTFILES.has(name)) {
+    return stream(shell, 'Shell')
   }
   if (pathHintsNginx(path, name) || (name.endsWith('.conf') && looksLikeNginx(content))) {
     return stream(nginx, 'Nginx')
