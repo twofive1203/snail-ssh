@@ -302,6 +302,25 @@ impl Conn {
         Ok(crate::sftp_compat::Sftp::new(session))
     }
 
+    /// 为单次文件传输开一条独立的 SFTP 子系统通道（复用当前 SSH 连接，无需重新握手认证），
+    /// 避免上传/下载（含暂停）阻塞同会话的目录浏览与在线编辑。
+    /// 若服务端限制 MaxSessions 等导致开新通道失败，自动回退到共享 SFTP 通道。
+    pub fn open_transfer_sftp(&self) -> Result<crate::sftp_compat::Sftp, String> {
+        match rt::block_on(self.open_sftp_session()) {
+            Ok(session) => Ok(crate::sftp_compat::Sftp::new(session)),
+            Err(err) => {
+                if crate::sftp::is_session_closed_error(&err) {
+                    return Err(err);
+                }
+                eprintln!(
+                    "[snail-ssh] 独立传输 SFTP 通道打开失败（{}），回退到会话共享 SFTP 通道",
+                    err
+                );
+                self.sftp()
+            }
+        }
+    }
+
     async fn open_sftp_session(&self) -> Result<Arc<SftpSession>, String> {
         let channel = self
             .handle

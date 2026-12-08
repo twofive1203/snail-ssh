@@ -198,9 +198,17 @@ pub fn sftp_read_file(
         ));
     }
 
-    let mut content = Vec::new();
-    file.read_to_end(&mut content)
+    // 流式上限兜底：避免 /proc 等 stat 返回 0 的伪文件或并发增长的大日志读爆内存
+    let mut content = Vec::with_capacity((size as usize).min(MAX_EDITABLE_FILE_SIZE as usize));
+    file.take(MAX_EDITABLE_FILE_SIZE + 1)
+        .read_to_end(&mut content)
         .map_err(|e| format!("读取文件失败: {}", e))?;
+    if content.len() as u64 > MAX_EDITABLE_FILE_SIZE {
+        return Err(format!(
+            "文件过大，超过在线编辑器 {} 上限，请先下载到本地",
+            format_file_size(MAX_EDITABLE_FILE_SIZE)
+        ));
+    }
 
     Ok(String::from_utf8_lossy(&content).to_string())
 }
@@ -707,7 +715,9 @@ pub fn sftp_upload_file(
 ) -> Result<(), String> {
     let total_size = fs::metadata(local_path).map(|m| m.len()).unwrap_or(0);
     let conn = session_arc.as_ref();
-    let sftp = conn.sftp().map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
+    let sftp = conn
+        .open_transfer_sftp()
+        .map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
 
     let mut reporter = ProgressReporter::new(task_id, total_size);
     transfer_upload_one(
@@ -732,7 +742,20 @@ pub fn sftp_download_file(
     app_handle: AppHandle,
 ) -> Result<(), String> {
     let conn = session_arc.as_ref();
-    let sftp = conn.sftp().map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
+    let sftp = conn
+        .open_transfer_sftp()
+        .map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
+    download_file_with(&sftp, remote_path, local_path, task_id, &signal, &app_handle)
+}
+
+fn download_file_with(
+    sftp: &Sftp,
+    remote_path: &str,
+    local_path: &str,
+    task_id: &str,
+    signal: &TransferSignal,
+    app_handle: &AppHandle,
+) -> Result<(), String> {
     let total_size = sftp
         .stat(Path::new(remote_path))
         .ok()
@@ -741,18 +764,19 @@ pub fn sftp_download_file(
 
     let mut reporter = ProgressReporter::new(task_id, total_size);
     transfer_download_one(
-        &sftp,
+        sftp,
         Path::new(remote_path),
         Path::new(local_path),
         &mut reporter,
-        &signal,
-        &app_handle,
+        signal,
+        app_handle,
     )?;
-    reporter.report(&app_handle, "completed", true);
+    reporter.report(app_handle, "completed", true);
     Ok(())
 }
 
 /// 统一下载入口：按远端条目类型分派单文件 / 目录（前端无需判断类型）。
+/// 复用同一条独立传输通道完成探测与下载，避免重复开通道。
 pub fn sftp_download_path(
     session_arc: Arc<Conn>,
     remote_path: &str,
@@ -761,17 +785,18 @@ pub fn sftp_download_path(
     signal: Arc<TransferSignal>,
     app_handle: AppHandle,
 ) -> Result<(), String> {
-    let is_dir = {
-        let conn = session_arc.as_ref();
-        let sftp = conn.sftp().map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
-        sftp.stat(Path::new(remote_path))
-            .map(|s| s.is_dir())
-            .map_err(|e| format!("读取远程信息失败: {}", e))?
-    };
+    let conn = session_arc.as_ref();
+    let sftp = conn
+        .open_transfer_sftp()
+        .map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
+    let is_dir = sftp
+        .stat(Path::new(remote_path))
+        .map(|s| s.is_dir())
+        .map_err(|e| format!("读取远程信息失败: {}", e))?;
     if is_dir {
-        sftp_download_dir(session_arc, remote_path, local_path, task_id, signal, app_handle)
+        download_dir_with(&sftp, remote_path, local_path, task_id, &signal, &app_handle)
     } else {
-        sftp_download_file(session_arc, remote_path, local_path, task_id, signal, app_handle)
+        download_file_with(&sftp, remote_path, local_path, task_id, &signal, &app_handle)
     }
 }
 
@@ -791,14 +816,26 @@ pub fn sftp_download_dir(
     app_handle: AppHandle,
 ) -> Result<(), String> {
     let conn = session_arc.as_ref();
-    let sftp = conn.sftp().map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
+    let sftp = conn
+        .open_transfer_sftp()
+        .map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
+    download_dir_with(&sftp, remote_path, local_path, task_id, &signal, &app_handle)
+}
 
+fn download_dir_with(
+    sftp: &Sftp,
+    remote_path: &str,
+    local_path: &str,
+    task_id: &str,
+    signal: &TransferSignal,
+    app_handle: &AppHandle,
+) -> Result<(), String> {
     // 先枚举待传输文件并统计总字节数，否则进度条无法给出百分比。
     // 复用同一份列表，避免统计与传输两套递归逻辑出现分歧。
     let mut entries = Vec::new();
     let mut total = 0u64;
     collect_download_entries(
-        &sftp,
+        sftp,
         Path::new(remote_path),
         Path::new(local_path),
         &mut entries,
@@ -823,16 +860,16 @@ pub fn sftp_download_dir(
             fs::create_dir_all(parent).map_err(|e| format!("创建本地目录失败: {}", e))?;
         }
         transfer_download_one(
-            &sftp,
+            sftp,
             &entry.remote,
             &entry.local,
             &mut reporter,
-            &signal,
-            &app_handle,
+            signal,
+            app_handle,
         )?;
     }
 
-    reporter.report(&app_handle, "completed", true);
+    reporter.report(app_handle, "completed", true);
     Ok(())
 }
 
@@ -960,7 +997,9 @@ pub fn sftp_upload_dir(
     let remote_root = Path::new(remote_dir).join(base_name);
 
     let conn = session_arc.as_ref();
-    let sftp = conn.sftp().map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
+    let sftp = conn
+        .open_transfer_sftp()
+        .map_err(|e| format!("初始化 SFTP 失败: {}", e))?;
 
     // 大目录枚举可能耗时：先发一条 scanning 事件，避免用户误以为卡死
     let _ = app_handle.emit(

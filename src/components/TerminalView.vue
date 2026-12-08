@@ -426,7 +426,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { ref, computed, watch, nextTick, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
 import { Terminal as Xterm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
@@ -441,7 +441,7 @@ import {
 } from 'lucide-vue-next'
 import ContextMenu from '@/components/ContextMenu.vue'
 import CommandSuggestBar from '@/components/CommandSuggestBar.vue'
-import HighlightSettingsModal from '@/components/HighlightSettingsModal.vue'
+const HighlightSettingsModal = defineAsyncComponent(() => import('@/components/HighlightSettingsModal.vue'))
 import { dialogState, confirmDialog } from '@/composables/useDialog'
 import { useTerminalHighlight, type TerminalHighlight } from '@/composables/useTerminalHighlight'
 import { compileHighlightRules, highlightSettings } from '@/composables/useHighlightSettings'

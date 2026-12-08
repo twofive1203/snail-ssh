@@ -476,6 +476,7 @@ fn current_log_tx(sink: &Arc<Mutex<Option<LogSink>>>) -> Option<SyncSender<Strin
 }
 
 /// 读线程落盘入口：二进制输出跳过，缓冲满/断开时丢弃，绝不阻塞终端。
+/// 脱敏计算移至后台 writer 线程执行，避免大输出量时拖慢终端回显。
 pub(crate) fn push_log(
     tx: &SyncSender<String>,
     text: &str,
@@ -489,7 +490,7 @@ pub(crate) fn push_log(
         }
         return;
     }
-    match tx.try_send(redact(text)) {
+    match tx.try_send(text.to_string()) {
         Ok(()) => {}
         Err(TrySendError::Full(_)) => {
             if !*backpressure_warned {
@@ -637,7 +638,8 @@ pub(crate) fn start_session_log(
         let mut writer = SessionLogWriter::new(writer_path, file);
         let _ = writer.write_chunk(&header);
         while let Ok(chunk) = rx.recv() {
-            if !writer.write_chunk(&chunk) {
+            let redacted = redact(&chunk);
+            if !writer.write_chunk(&redacted) {
                 break;
             }
         }
@@ -841,31 +843,24 @@ impl SshManager {
             .ok_or_else(|| "会话不存在或已关闭".to_string())
     }
 
-    /// 写入远端：指令通道满（远端未消费）时短暂退让重试，超时即判失败
-    pub fn write_session(&self, session_id: &str, data: &str) -> Result<(), String> {
+    /// 异步写入远端：直接等待指令通道腾出容量（带超时），避免每次按键占用阻塞线程与轮询休眠
+    pub async fn write_session_async(&self, session_id: &str, data: String) -> Result<(), String> {
         if data.is_empty() {
             return Ok(());
         }
-        let active = self.get_active(session_id)?;
-        if !active.is_alive.load(Ordering::Relaxed) {
-            return Err("会话已断开".into());
-        }
-
-        let bytes = data.as_bytes().to_vec();
-        let start = Instant::now();
-        loop {
-            match active.shell.tx.try_send(ShellCmd::Write(bytes.clone())) {
-                Ok(()) => return Ok(()),
-                Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-                    if start.elapsed() > WRITE_TIMEOUT {
-                        return Err("写入超时（远端未消费输入）".into());
-                    }
-                    std::thread::sleep(Duration::from_millis(2));
-                }
-                Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
-                    return Err("会话已断开，无法写入".into());
-                }
+        let tx = {
+            let active = self.get_active(session_id)?;
+            if !active.is_alive.load(Ordering::Relaxed) {
+                return Err("会话已断开".into());
             }
+            active.shell.tx.clone()
+        };
+
+        match tokio::time::timeout(WRITE_TIMEOUT, tx.send(ShellCmd::Write(data.into_bytes()))).await
+        {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(_)) => Err("会话已断开，无法写入".into()),
+            Err(_) => Err("写入超时（远端未消费输入）".into()),
         }
     }
 
@@ -885,17 +880,22 @@ impl SshManager {
             active.is_alive.store(false, Ordering::Relaxed);
             // 显式 drop 日志槽：关闭 channel 让 writer 线程退出并 flush，避免尾部内容丢失
             active.log_sink.lock().take();
-            // 尽力关闭通道；SFTP 连接随 Arc 释放
+            // 先发关闭指令，把 task.abort 留到宽限期后兜底，让输出泵有机会处理 Close
             let _ = active.shell.tx.try_send(ShellCmd::Close);
             let conn = Arc::clone(&active.conn);
+            let sftp_conn = active.sftp_conn.lock().take();
+            let task = active.shell.task.lock().take();
             rt::spawn(async move {
-                // 给输出泵一点时间把 Close 发出去，然后断开整条连接
+                // 给输出泵一点时间把 Close 发出去，然后兜底终止并断开终端与 SFTP 连接
                 tokio::time::sleep(Duration::from_millis(80)).await;
+                if let Some(task) = task {
+                    task.abort();
+                }
                 conn.disconnect_async().await;
+                if let Some(sftp) = sftp_conn {
+                    sftp.disconnect_async().await;
+                }
             });
-            if let Some(task) = active.shell.task.lock().take() {
-                task.abort();
-            }
         }
         Ok(())
     }

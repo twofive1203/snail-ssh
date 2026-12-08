@@ -104,18 +104,18 @@ where
 // 主机存储命令
 // ==========================================
 #[tauri::command]
-fn get_hosts() -> Vec<HostItem> {
-    storage::load_hosts()
+async fn get_hosts() -> Result<Vec<HostItem>, String> {
+    run_blocking(|| Ok(storage::load_hosts())).await
 }
 
 #[tauri::command]
-fn save_host(host: HostItem) -> Result<(), String> {
-    storage::save_host(host)
+async fn save_host(host: HostItem) -> Result<(), String> {
+    run_blocking(move || storage::save_host(host)).await
 }
 
 #[tauri::command]
-fn delete_host(id: String) -> Result<(), String> {
-    storage::delete_host(&id)
+async fn delete_host(id: String) -> Result<(), String> {
+    run_blocking(move || storage::delete_host(&id)).await
 }
 
 /// 主机显示顺序就是 hosts.json 数组顺序。只重排已有记录，不触碰钥匙串。
@@ -128,36 +128,36 @@ async fn reorder_hosts(ids: Vec<String>) -> Result<(), String> {
 // 应用设置（终端字体/主题、片段、书签、分组）
 // ==========================================
 #[tauri::command]
-fn get_settings() -> Option<Value> {
-    settings::load_settings()
+async fn get_settings() -> Result<Option<Value>, String> {
+    run_blocking(|| Ok(settings::load_settings())).await
 }
 
 #[tauri::command]
-fn save_settings(settings: Value) -> Result<(), String> {
-    settings::save_settings(&settings)
+async fn save_settings(settings: Value) -> Result<(), String> {
+    run_blocking(move || settings::save_settings(&settings)).await
 }
 
 // ==========================================
 // 命令历史
 // ==========================================
 #[tauri::command]
-fn get_command_history(host_key: String) -> Vec<HistoryEntry> {
-    history::load_history(&host_key)
+async fn get_command_history(host_key: String) -> Result<Vec<HistoryEntry>, String> {
+    run_blocking(move || Ok(history::load_history(&host_key))).await
 }
 
 #[tauri::command]
-fn push_command_history(host_key: String, cmd: String) -> Result<Vec<HistoryEntry>, String> {
-    history::push_history(&host_key, &cmd)
+async fn push_command_history(host_key: String, cmd: String) -> Result<Vec<HistoryEntry>, String> {
+    run_blocking(move || history::push_history(&host_key, &cmd)).await
 }
 
 #[tauri::command]
-fn import_command_history(host_key: String, cmds: Vec<String>) -> Result<(), String> {
-    history::import_history(&host_key, cmds)
+async fn import_command_history(host_key: String, cmds: Vec<String>) -> Result<(), String> {
+    run_blocking(move || history::import_history(&host_key, cmds)).await
 }
 
 #[tauri::command]
-fn clear_command_history(host_key: Option<String>) -> Result<(), String> {
-    history::clear_history(host_key.as_deref())
+async fn clear_command_history(host_key: Option<String>) -> Result<(), String> {
+    run_blocking(move || history::clear_history(host_key.as_deref())).await
 }
 
 // ==========================================
@@ -184,19 +184,20 @@ async fn write_ssh_session(
     data: String,
     ssh_manager: State<'_, SshManager>,
 ) -> Result<(), String> {
-    let manager = ssh_manager.inner().clone();
-    run_blocking(move || manager.write_session(&session_id, &data)).await
+    ssh_manager
+        .inner()
+        .write_session_async(&session_id, data)
+        .await
 }
 
 #[tauri::command]
-async fn resize_ssh_session(
+fn resize_ssh_session(
     session_id: String,
     cols: u32,
     rows: u32,
     ssh_manager: State<'_, SshManager>,
 ) -> Result<(), String> {
-    let manager = ssh_manager.inner().clone();
-    run_blocking(move || manager.resize_session(&session_id, cols, rows)).await
+    ssh_manager.inner().resize_session(&session_id, cols, rows)
 }
 
 #[tauri::command]
@@ -765,8 +766,8 @@ async fn export_hosts_ssh_config(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn list_ssh_keys() -> Result<Vec<vault::SshKeyInfo>, String> {
-    vault::list_keys()
+async fn list_ssh_keys() -> Result<Vec<vault::SshKeyInfo>, String> {
+    run_blocking(vault::list_keys).await
 }
 
 #[tauri::command]
@@ -788,18 +789,18 @@ async fn import_ssh_key(
 }
 
 #[tauri::command]
-fn delete_ssh_key(id: String) -> Result<(), String> {
-    vault::delete_key(&id)
+async fn delete_ssh_key(id: String) -> Result<(), String> {
+    run_blocking(move || vault::delete_key(&id)).await
 }
 
 #[tauri::command]
-fn list_known_hosts() -> Result<Vec<conn::KnownHostEntry>, String> {
-    conn::list_known_hosts()
+async fn list_known_hosts() -> Result<Vec<conn::KnownHostEntry>, String> {
+    run_blocking(conn::list_known_hosts).await
 }
 
 #[tauri::command]
-fn delete_known_host(hosts: String, fingerprint: String) -> Result<(), String> {
-    conn::delete_known_host(&hosts, &fingerprint)
+async fn delete_known_host(hosts: String, fingerprint: String) -> Result<(), String> {
+    run_blocking(move || conn::delete_known_host(&hosts, &fingerprint)).await
 }
 
 #[tauri::command]

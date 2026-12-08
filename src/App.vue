@@ -189,7 +189,8 @@
 </template>
 
 <script setup lang="ts">
-import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
+import { ref, reactive, computed, watch, defineAsyncComponent, onMounted, onBeforeUnmount } from 'vue'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import TitleBar from '@/components/TitleBar.vue'
 import Sidebar from '@/components/Sidebar.vue'
 import HostManager from '@/components/HostManager.vue'
@@ -199,14 +200,16 @@ import LocalWorkspace from '@/components/LocalWorkspace.vue'
 import TransferDrawer from '@/components/TransferDrawer.vue'
 import CommandPalette from '@/components/CommandPalette.vue'
 import HostModal from '@/components/HostModal.vue'
-import KeyVaultModal from '@/components/KeyVaultModal.vue'
-import TunnelModal from '@/components/TunnelModal.vue'
-import ImportExportModal from '@/components/ImportExportModal.vue'
 import AuthPromptModal from '@/components/AuthPromptModal.vue'
-import EditorModal from '@/components/EditorModal.vue'
 import DialogHost from '@/components/DialogHost.vue'
-import SettingsModal from '@/components/SettingsModal.vue'
 import Toast from '@/components/Toast.vue'
+
+// 低频弹窗改为异步分包，减小主入口 JS 体积
+const KeyVaultModal = defineAsyncComponent(() => import('@/components/KeyVaultModal.vue'))
+const TunnelModal = defineAsyncComponent(() => import('@/components/TunnelModal.vue'))
+const ImportExportModal = defineAsyncComponent(() => import('@/components/ImportExportModal.vue'))
+const EditorModal = defineAsyncComponent(() => import('@/components/EditorModal.vue'))
+const SettingsModal = defineAsyncComponent(() => import('@/components/SettingsModal.vue'))
 import { confirmDialog, promptDialog, dialogState } from '@/composables/useDialog'
 import { useRecentHosts, MAX_RECENT_DISPLAY } from '@/composables/useRecentHosts'
 import { loadSettings, groupById, settings } from '@/composables/useAppSettings'
@@ -1144,7 +1147,6 @@ const handleCloseWindow = async () => {
     ))
   }
   try {
-    const { getCurrentWindow } = await import('@tauri-apps/api/window')
     await getCurrentWindow().close()
   } catch (e) {
     console.warn('Tauri window close error:', e)

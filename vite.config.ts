@@ -27,5 +27,16 @@ export default defineConfig({
     minify: !process.env.TAURI_ENV_DEBUG ? 'esbuild' : false,
     // produce sourcemaps for debug builds
     sourcemap: !!process.env.TAURI_ENV_DEBUG,
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return
+          if (id.includes('@xterm')) return 'vendor-xterm'
+          if (id.includes('@codemirror') || id.includes('@lezer')) return 'vendor-codemirror'
+          if (id.includes('lucide-vue-next')) return 'vendor-icons'
+          if (id.includes('@vue') || id.includes('/vue/') || id.includes('\\vue\\')) return 'vendor-vue'
+        },
+      },
+    },
   },
 })

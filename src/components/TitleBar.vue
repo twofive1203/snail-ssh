@@ -219,6 +219,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import {
   Search,
   ArrowUpDown,
@@ -357,7 +358,6 @@ const keyringBroken = computed(() => storageHealth.value?.keyringOk === false)
 const checkMaximized = async () => {
   if (isTauri()) {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window')
       isMaximized.value = await getCurrentWindow().isMaximized()
     } catch {}
   }
@@ -366,7 +366,6 @@ const checkMaximized = async () => {
 const minimizeWindow = async () => {
   if (isTauri()) {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window')
       await getCurrentWindow().minimize()
     } catch (e) {
       console.warn('Tauri window minimize error:', e)
@@ -377,7 +376,6 @@ const minimizeWindow = async () => {
 const toggleMaximize = async () => {
   if (isTauri()) {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window')
       const win = getCurrentWindow()
       await win.toggleMaximize()
       isMaximized.value = await win.isMaximized()
@@ -428,7 +426,6 @@ onMounted(async () => {
   if (isTauri()) {
     await checkMaximized()
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window')
       const win = getCurrentWindow()
       await win.onResized(async () => {
         isMaximized.value = await win.isMaximized()
