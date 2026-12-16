@@ -45,6 +45,10 @@ export interface HostItem {
   jumpHostIds?: string[]
   proxy?: ProxyConfig | null
   forwards?: PortForward[]
+  /** 登录后自动执行的初始化命令（多行） */
+  startupCommand?: string
+  /** 登录后自动执行延迟（毫秒，默认 500，范围 0~10000） */
+  startupDelayMs?: number
   os?: string
   osName?: string
   status?: 'online' | 'offline' | 'unknown'
@@ -70,6 +74,12 @@ export interface TerminalTab {
   closeReason?: string
   /** 正在重建连接（避免重复点击重连） */
   reconnecting?: boolean
+  /** 自动重连已尝试次数（运行态，不落盘） */
+  reconnectAttempt?: number
+  /** 下次自动重连时间戳（毫秒，运行态，不落盘） */
+  reconnectNextAt?: number
+  /** 用户已手动取消本轮自动重连（运行态，不落盘） */
+  autoReconnectCancelled?: boolean
   /** SSH 为当前目录；本地终端为启动路径快照，不跟踪之后的 cd */
   cwd?: string
   /** 本地目录清单 id。主目录动作使用保留 id，不写入清单。 */
@@ -121,6 +131,39 @@ export interface SftpFileItem {
   modifiedTime: string
   editable: boolean
   isHidden: boolean
+}
+
+/** 远端递归搜索命中条目 */
+export interface RemoteSearchMatch {
+  path: string
+  name: string
+  isDir: boolean
+  lineNumber?: number
+  linePreview?: string
+}
+
+export interface RemoteSearchResponse {
+  items: RemoteSearchMatch[]
+  truncated: boolean
+  engine: 'find' | 'rg' | 'grep'
+}
+
+/** 大日志流式分块读取响应 */
+export interface FileChunkResponse {
+  content: string
+  startOffset: number
+  endOffset: number
+  fileSize: number
+  truncatedHead: boolean
+}
+
+/** 大日志实时追踪推送载荷 */
+export interface LogTailPayload {
+  chunk: string
+  newOffset: number
+  fileSize: number
+  rotated: boolean
+  error?: string
 }
 
 /** 传输任务状态：cancelled 与 failed 区分，暂停可继续 */
@@ -278,6 +321,8 @@ export interface HostSession {
   terminalTabs: TerminalTab[]
   activeTerminalIndex: number
   sftpSessionId?: string
+  /** 按会话隔离的 SFTP 刷新信号，避免某台主机传输完成连带刷新后台其他会话 */
+  sftpRefreshSignal?: number
   currentPath: string
   sidebarCollapsed: boolean
   sidebarWidth: number
@@ -329,8 +374,16 @@ export interface TerminalSettings {
 export interface SnippetItem {
   id: string
   label: string
-  /** 发送到终端的原始文本，末尾是否带换行由内容决定 */
+  /** 发送到终端的原始文本，支持 `{{变量名}}` / `{{变量名:默认值}}` 参数模板 */
   cmd: string
+  /** 可选分类，空时归入「默认」 */
+  category?: string
+  /** 可选说明，在命令面板与片段抽屉展示 */
+  description?: string
+  /** 适用的主机分组 id 列表；空数组或未填表示所有主机可见 */
+  groupIds?: string[]
+  /** 是否钉选到终端顶部快捷栏；旧数据缺省视为 true，不破坏现有体验 */
+  pinned?: boolean
 }
 
 /** SFTP 常用目录书签 */
@@ -357,6 +410,22 @@ export interface HostGroupItem {
   danger?: boolean
 }
 
+export type ShortcutActionId =
+  | 'commandPalette'
+  | 'newHost'
+  | 'quickConnect'
+  | 'toggleTransfers'
+  | 'openSettings'
+  | 'toggleComposeBar'
+  | 'terminalFind'
+  | 'terminalCopy'
+  | 'terminalPaste'
+  | 'nextTab'
+  | 'prevTab'
+  | 'fontZoomIn'
+  | 'fontZoomOut'
+  | 'fontZoomReset'
+
 export interface AppSettings {
   terminal: TerminalSettings
   snippets: SnippetItem[]
@@ -374,6 +443,16 @@ export interface AppSettings {
   pasteOnRightClick: boolean
   /** 全部传输任务结束后自动收起抽屉并清掉「已完成」记录；失败 / 取消记录保留 */
   transferPanelAutoHide: boolean
+  /** 断线后是否按指数退避自动重连（默认关闭，不静默改变现有行为） */
+  autoReconnect?: boolean
+  /** 断线自动重连最大尝试次数（默认 5，范围 1~20） */
+  autoReconnectMaxAttempts?: number
+  /** 命令块交互（OSC 133 + 启发式回退：状态标记、耗时、输出复制与命令大纲） */
+  commandBlocksEnabled?: boolean
+  /** Zmodem (rz / sz) 自动检测与传输支持 */
+  zmodemEnabled?: boolean
+  /** 自定义快捷键覆盖映射（缺省时合并内置默认值） */
+  shortcuts?: Partial<Record<ShortcutActionId, string>>
   /** 最近连接记录（原 localStorage `snail_ssh_recent`，现已并入 settings.json） */
   recentHosts?: RecentHostRecord[]
   /** 本机目录清单。缺字段时为空列表；旧的单一工作目录只在字段本身不存在时迁移一次。 */
@@ -433,3 +512,19 @@ export interface ShellMenuStatus {
 export type ExplorerLaunchNotice =
   | { kind: 'open'; path: string }
   | { kind: 'error'; message: string }
+
+/** Zmodem (rz / sz) 传输握手事件载荷 */
+export interface ZmodemOfferPayload {
+  sessionId: string
+  direction: 'upload' | 'download'
+}
+
+/** Zmodem 传输结束通知载荷 */
+export interface ZmodemDonePayload {
+  sessionId: string
+  taskId: string
+  direction: 'upload' | 'download'
+  ok: boolean
+  cancelled: boolean
+  message: string
+}

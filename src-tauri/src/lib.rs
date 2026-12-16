@@ -4,6 +4,7 @@ mod forward;
 mod fsperm;
 mod history;
 mod local_shell;
+mod log_tail;
 mod model;
 mod net;
 mod rt;
@@ -11,11 +12,13 @@ mod settings;
 mod shell_menu;
 mod sftp;
 mod sftp_compat;
+mod sftp_ops;
 mod ssh;
 mod sshconfig;
 mod storage;
 mod transfer;
 mod vault;
+mod zmodem;
 
 use authprompt::AuthPrompter;
 use conn::Conn;
@@ -274,12 +277,15 @@ async fn close_ssh_session(
     session_id: String,
     ssh_manager: State<'_, SshManager>,
     transfer_registry: State<'_, TransferRegistry>,
+    log_tail_manager: State<'_, log_tail::LogTailManager>,
 ) -> Result<(), String> {
     let manager = ssh_manager.inner().clone();
     let registry = transfer_registry.inner().clone();
+    let tail_mgr = log_tail_manager.inner().clone();
     run_blocking(move || {
-        // 先取消该会话名下仍在跑的传输，唤醒暂停中的线程避免永久阻塞
+        // 先取消该会话名下仍在跑的传输与日志追踪，避免残留轮询或永久阻塞
         registry.cancel_by_session(&session_id);
+        tail_mgr.stop_by_session(&session_id);
         manager.close_session(&session_id)
     })
     .await
@@ -443,6 +449,46 @@ fn set_metrics_target(session_id: Option<String>, ssh_manager: State<'_, SshMana
 }
 
 // ==========================================
+// Zmodem (rz / sz) 传输控制命令
+// ==========================================
+#[tauri::command]
+fn set_zmodem_enabled(enabled: bool, ssh_manager: State<'_, SshManager>) {
+    ssh_manager.inner().set_zmodem_enabled(enabled);
+}
+
+#[tauri::command]
+fn zmodem_accept_upload(
+    session_id: String,
+    local_paths: Vec<String>,
+    task_id: String,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<(), String> {
+    ssh_manager
+        .inner()
+        .zmodem_accept_upload(&session_id, local_paths, task_id)
+}
+
+#[tauri::command]
+fn zmodem_accept_download(
+    session_id: String,
+    target_dir: String,
+    task_id: String,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<(), String> {
+    ssh_manager
+        .inner()
+        .zmodem_accept_download(&session_id, target_dir, task_id)
+}
+
+#[tauri::command]
+fn zmodem_cancel(
+    session_id: String,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<(), String> {
+    ssh_manager.inner().zmodem_cancel(&session_id)
+}
+
+// ==========================================
 // SFTP 远程文件管理命令
 // ==========================================
 #[tauri::command]
@@ -569,6 +615,130 @@ async fn sftp_stat(
     let manager = ssh_manager.inner().clone();
     run_blocking(move || run_sftp(manager, session_id, move |session| sftp::sftp_stat(session, &path)))
     .await
+}
+
+#[tauri::command]
+async fn sftp_search_files(
+    session_id: String,
+    base_dir: String,
+    query: String,
+    mode: String,
+    case_sensitive: bool,
+    include_hidden: bool,
+    max_results: Option<usize>,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<sftp_ops::RemoteSearchResponse, String> {
+    let manager = ssh_manager.inner().clone();
+    run_blocking(move || {
+        let session = manager.get_sftp_session(&session_id)?;
+        sftp_ops::sftp_search_files(
+            session,
+            &base_dir,
+            &query,
+            &mode,
+            case_sensitive,
+            include_hidden,
+            max_results,
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sftp_compress(
+    session_id: String,
+    base_dir: String,
+    names: Vec<String>,
+    archive_name: String,
+    format: String,
+    overwrite: Option<bool>,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<String, String> {
+    let manager = ssh_manager.inner().clone();
+    run_blocking(move || {
+        let session = manager.get_sftp_session(&session_id)?;
+        sftp_ops::sftp_compress(
+            session,
+            &base_dir,
+            names,
+            &archive_name,
+            &format,
+            overwrite.unwrap_or(false),
+        )
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sftp_extract(
+    session_id: String,
+    archive_path: String,
+    target_dir: String,
+    create_subdir: bool,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<String, String> {
+    let manager = ssh_manager.inner().clone();
+    run_blocking(move || {
+        let session = manager.get_sftp_session(&session_id)?;
+        sftp_ops::sftp_extract(session, &archive_path, &target_dir, create_subdir)
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sftp_read_file_tail(
+    session_id: String,
+    path: String,
+    tail_bytes: Option<u64>,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<sftp::FileChunkResponse, String> {
+    let manager = ssh_manager.inner().clone();
+    run_blocking(move || {
+        run_sftp(manager, session_id, move |session| {
+            sftp::sftp_read_file_tail(session, &path, tail_bytes)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sftp_read_file_chunk(
+    session_id: String,
+    path: String,
+    start_offset: u64,
+    length: u64,
+    ssh_manager: State<'_, SshManager>,
+) -> Result<sftp::FileChunkResponse, String> {
+    let manager = ssh_manager.inner().clone();
+    run_blocking(move || {
+        run_sftp(manager, session_id, move |session| {
+            sftp::sftp_read_file_chunk(session, &path, start_offset, length)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+async fn sftp_start_log_tail(
+    session_id: String,
+    path: String,
+    from_offset: u64,
+    ssh_manager: State<'_, SshManager>,
+    log_tail_manager: State<'_, log_tail::LogTailManager>,
+    app_handle: AppHandle,
+) -> Result<String, String> {
+    let manager = ssh_manager.inner().clone();
+    let tail_mgr = log_tail_manager.inner().clone();
+    run_blocking(move || tail_mgr.start_tail(app_handle, manager, session_id, path, from_offset))
+        .await
+}
+
+#[tauri::command]
+fn sftp_stop_log_tail(
+    tail_id: String,
+    log_tail_manager: State<'_, log_tail::LogTailManager>,
+) {
+    log_tail_manager.inner().stop_tail(&tail_id);
 }
 
 #[tauri::command]
@@ -845,6 +1015,7 @@ pub fn run() {
         .manage(shell_menu::ExplorerLaunchQueue::default())
         .manage(local_shell::LocalShellManager::new())
         .manage(TransferRegistry::new())
+        .manage(log_tail::LogTailManager::new())
         .manage(TunnelManager::new())
         .setup(|app| {
             if let Some(icon) = app.default_window_icon() {
@@ -898,6 +1069,10 @@ pub fn run() {
             reveal_in_file_manager,
             get_remote_metrics,
             set_metrics_target,
+            set_zmodem_enabled,
+            zmodem_accept_upload,
+            zmodem_accept_download,
+            zmodem_cancel,
             get_command_history,
             push_command_history,
             import_command_history,
@@ -913,6 +1088,13 @@ pub fn run() {
             sftp_chown,
             sftp_touch,
             sftp_stat,
+            sftp_search_files,
+            sftp_compress,
+            sftp_extract,
+            sftp_read_file_tail,
+            sftp_read_file_chunk,
+            sftp_start_log_tail,
+            sftp_stop_log_tail,
             sftp_upload_file,
             sftp_upload_path,
             sftp_download_file,

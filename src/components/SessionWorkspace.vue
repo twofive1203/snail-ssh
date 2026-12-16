@@ -6,14 +6,15 @@
       ref="sftpViewRef"
       :hosts="hosts"
       :current-host="session.host"
-      :active-session-id="session.sftpSessionId || session.id"
+      :active-session-id="session.sftpSessionId ?? session.id"
       :refresh-signal="refreshSignal"
       :initial-path="session.currentPath || '~'"
       @switch-to-terminal="handleSwitchToTerminal"
       @open-in-terminal="handleOpenInTerminal"
       @select-host="(h) => emit('select-host', h)"
       @update:current-path="(path) => (session.currentPath = path)"
-      @edit-file="(path) => emit('edit-file', path)"
+      @edit-file="(path, line) => emit('edit-file', path, line)"
+      @tail-file="(path) => emit('tail-file', path)"
       @download-file="(file, path) => emit('download-file', file, path)"
       @download-files="(refs) => emit('download-files', refs)"
       @upload-trigger="(dir) => emit('upload-trigger', dir)"
@@ -35,7 +36,7 @@
           v-if="!isCollapsed"
           ref="fileTreeRef"
           :host="session.host"
-          :session-id="session.sftpSessionId || session.id"
+          :session-id="session.sftpSessionId ?? session.id"
           :refresh-signal="refreshSignal"
           :auto-follow="activeFollow"
           :remote-monitor-open="session.remoteMonitorOpen || false"
@@ -48,7 +49,8 @@
           @manual-sync="handleManualSync"
           @toggle-collapse="toggleCollapse"
           @open-in-terminal="handleOpenInTerminal"
-          @edit-file="(path) => emit('edit-file', path)"
+          @edit-file="(path, line) => emit('edit-file', path, line)"
+          @tail-file="(path) => emit('tail-file', path)"
           @download-file="(file, path) => emit('download-file', file, path)"
           @upload-trigger="(dir) => emit('upload-trigger', dir)"
           @toast="(msg, type) => emit('toast', msg, type)"
@@ -76,6 +78,8 @@
           :active="!!isActive"
           :host-key="terminalHostKey"
           :group-id="session.host.group"
+          :sftp-session-id="session.sftpSessionId ?? session.id"
+          :fallback-dir="session.currentPath || '~'"
           @switch-tab="(idx) => emit('switch-terminal-tab', idx)"
           @close-tab="(idx) => emit('close-terminal-tab', idx)"
           @add-tab="emit('add-terminal-tab')"
@@ -84,6 +88,7 @@
           @open-tab-sftp="(idx) => handleSwitchToSftp(idx)"
           @duplicate-tab="(idx) => emit('duplicate-terminal-tab', idx)"
           @reconnect-tab="(idx) => emit('reconnect-terminal-tab', idx)"
+          @cancel-auto-reconnect="(idx) => emit('cancel-auto-reconnect', idx)"
           @rename-tab="(idx) => emit('rename-terminal-tab', idx)"
           @copy-tab-info="(idx, kind) => emit('copy-terminal-info', idx, kind)"
           @close-other-tabs="(idx) => emit('close-other-terminal-tabs', idx)"
@@ -91,6 +96,8 @@
           @session-closed="(tabId, reason) => emit('session-closed', tabId, reason)"
           @terminal-cwd-change="handleTerminalCwdChange"
           @terminal-enter="handleTerminalEnter"
+          @zmodem-offer="(payload) => emit('zmodem-offer', payload)"
+          @zmodem-done="(payload) => emit('zmodem-done', payload)"
           @toast="(msg, type) => emit('toast', msg, type)"
         />
 
@@ -114,7 +121,7 @@ import FileTree from '@/components/FileTree.vue'
 import TerminalView from '@/components/TerminalView.vue'
 import RemoteMonitorBar from '@/components/RemoteMonitorBar.vue'
 import SftpView from '@/components/SftpView.vue'
-import type { HostItem, HostSession, RemoteFileRef, RemoteSystemMetrics, SftpFileItem } from '@/types'
+import type { HostItem, HostSession, RemoteFileRef, RemoteSystemMetrics, SftpFileItem, SnippetItem, ZmodemDonePayload, ZmodemOfferPayload } from '@/types'
 import { getMetricsTargetApi, getRemoteMetricsApi, isTauri, onSshMetrics, setMetricsTargetApi } from '@/api/tauri'
 
 const props = defineProps<{
@@ -130,12 +137,16 @@ const emit = defineEmits<{
   (e: 'add-terminal-tab'): void
   (e: 'duplicate-terminal-tab', index: number): void
   (e: 'reconnect-terminal-tab', index: number): void
+  (e: 'cancel-auto-reconnect', index: number): void
   (e: 'rename-terminal-tab', index: number): void
   (e: 'copy-terminal-info', index: number, kind: 'ip' | 'login' | 'ssh-command'): void
   (e: 'close-other-terminal-tabs', index: number): void
   (e: 'close-terminal-tabs-after', index: number): void
   (e: 'session-closed', tabId: string, reason: string): void
-  (e: 'edit-file', path: string): void
+  (e: 'zmodem-offer', payload: ZmodemOfferPayload): void
+  (e: 'zmodem-done', payload: ZmodemDonePayload): void
+  (e: 'edit-file', path: string, lineNumber?: number): void
+  (e: 'tail-file', path: string): void
   (e: 'download-file', file: SftpFileItem, path: string): void
   (e: 'download-files', refs: RemoteFileRef[]): void
   (e: 'upload-trigger', dir: string): void
@@ -198,12 +209,11 @@ let enterDebounceTimer: any = null
 
 const handleTerminalCwdChange = (tabId: string, cwd: string) => {
   const tab = activeTerminalTab.value
-  if (tab && tab.id === tabId) {
-    if (tab.autoFollowTerminal) {
-      const current = fileTreeRef.value?.getCurrentPath()
-      if (current !== cwd) {
-        fileTreeRef.value?.jumpToPath(cwd)
-      }
+  if (tab && tab.id === tabId && tab.autoFollowTerminal) {
+    if (!(props.session.sftpSessionId ?? props.session.id)) return
+    const current = fileTreeRef.value?.getCurrentPath()
+    if (current !== cwd) {
+      fileTreeRef.value?.jumpToPath(cwd)
     }
   }
 }
@@ -219,7 +229,7 @@ const handleTerminalEnter = (tabId: string) => {
 }
 
 const performAutoSync = async () => {
-  if (!terminalRef.value) return
+  if (!terminalRef.value || !(props.session.sftpSessionId ?? props.session.id)) return
   try {
     const cwd = await terminalRef.value.getCurrentCwd()
     if (cwd) {
@@ -484,4 +494,17 @@ const handleOpenInTerminal = (path: string) => {
     emit('toast', `已在终端定位至: ${path}`, 'info')
   })
 }
+
+const runSnippet = (snippet: SnippetItem) => {
+  if (props.session.workspaceMode === 'sftp') {
+    handleSwitchToTerminal()
+  }
+  nextTick(() => {
+    terminalRef.value?.runSnippet(snippet)
+  })
+}
+
+defineExpose({
+  runSnippet
+})
 </script>

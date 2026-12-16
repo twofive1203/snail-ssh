@@ -1,6 +1,7 @@
 <template>
   <div
     v-if="open"
+    data-snail-modal="command-palette"
     class="fixed inset-0 bg-black/60 backdrop-blur-sm z-50 flex items-start justify-center pt-24 p-4 transition-opacity"
     @click="$emit('close')"
   >
@@ -14,7 +15,7 @@
           ref="inputRef"
           v-model="query"
           type="text"
-          placeholder="输入主机名、目录或动作…"
+          :placeholder="hasActiveSsh ? '输入主机名、命令片段、目录或动作…' : '输入主机名、目录或动作…'"
           class="w-full bg-transparent border-none text-xs text-white placeholder-slate-500 focus:outline-none font-mono"
           @keydown="onInputKeydown"
         />
@@ -59,14 +60,20 @@
 import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from 'vue'
 import type { Component } from 'vue'
 import { Search, Terminal, PlusCircle, ArrowUpDown, History, Zap, Settings, SquareTerminal, Folder } from 'lucide-vue-next'
-import type { HostItem, LocalFolderItem } from '@/types'
+import type { HostItem, LocalFolderItem, ShortcutActionId, SnippetItem } from '@/types'
 import { settings } from '@/composables/useAppSettings'
+import { formatShortcutDisplay, getShortcutCombo } from '@/utils/shortcuts'
+import { hasSnippetParams, isSnippetVisibleForGroup, snippetCategoryOf } from '@/utils/snippetTemplate'
 
 const props = defineProps<{
   open: boolean
   hosts: HostItem[]
   /** 最近使用的主机（已过滤掉被删除的），输入为空时优先展示 */
   recents?: HostItem[]
+  /** 当前是否处于活动 SSH 会话（是则允许直接搜索并触发命令片段） */
+  hasActiveSsh?: boolean
+  /** 当前活动 SSH 主机的分组 id，用于按分组过滤片段 */
+  activeGroupId?: string
 }>()
 
 const emit = defineEmits<{
@@ -74,6 +81,7 @@ const emit = defineEmits<{
   (e: 'select-host', host: HostItem): void
   (e: 'action', act: string): void
   (e: 'open-local-folder', folderId: string): void
+  (e: 'run-snippet', snippet: SnippetItem): void
 }>()
 
 interface PaletteItem {
@@ -114,17 +122,50 @@ const hostItem = (host: HostItem, icon: Component, iconClass: string): PaletteIt
   }
 })
 
+const shortcutHint = (id: ShortcutActionId) => formatShortcutDisplay(getShortcutCombo(id, settings.shortcuts))
+
 /** 系统动作：和主机一起参与同一套关键字过滤，否则输入「设置」按回车会命中一台无关主机 */
-const ACTIONS: Array<{ act: string; label: string; hint: string; keywords: string[]; icon: Component; iconClass: string }> = [
-  { act: 'new-host', label: '新建服务器配置', hint: 'Ctrl + N', keywords: ['新建', '服务器', '主机', '添加', 'new', 'host'], icon: PlusCircle, iconClass: 'text-brand-400' },
-  { act: 'quick-connect', label: '快速连接（临时会话，不保存）', hint: 'Ctrl + Shift + N', keywords: ['快速', '临时', '连接', 'quick', 'connect'], icon: Zap, iconClass: 'text-amber-400' },
-  { act: 'toggle-transfers', label: '查看传输队列任务', hint: 'Ctrl + T', keywords: ['传输', '任务', '队列', '上传', '下载', 'transfer'], icon: ArrowUpDown, iconClass: 'text-cyan-400' },
-  { act: 'open-local-terminal', label: '打开本地目录列表', hint: '本地', keywords: ['本地', '目录', 'powershell', 'pwsh', 'local', 'shell', '终端'], icon: SquareTerminal, iconClass: 'text-sky-400' },
-  { act: 'open-settings', label: '设置中心（终端外观 / 片段 / 分组）', hint: 'Ctrl + ,', keywords: ['设置', '外观', '片段', '分组', '安全', 'settings'], icon: Settings, iconClass: 'text-slate-400' }
+const ACTIONS: Array<{ act: string; label: string; shortcutId?: ShortcutActionId; staticHint?: string; keywords: string[]; icon: Component; iconClass: string }> = [
+  { act: 'new-host', label: '新建服务器配置', shortcutId: 'newHost', keywords: ['新建', '服务器', '主机', '添加', 'new', 'host'], icon: PlusCircle, iconClass: 'text-brand-400' },
+  { act: 'quick-connect', label: '快速连接（临时会话，不保存）', shortcutId: 'quickConnect', keywords: ['快速', '临时', '连接', 'quick', 'connect'], icon: Zap, iconClass: 'text-amber-400' },
+  { act: 'toggle-transfers', label: '查看传输队列任务', shortcutId: 'toggleTransfers', keywords: ['传输', '任务', '队列', '上传', '下载', 'transfer'], icon: ArrowUpDown, iconClass: 'text-cyan-400' },
+  { act: 'open-local-terminal', label: '打开本地目录列表', staticHint: '本地', keywords: ['本地', '目录', 'powershell', 'pwsh', 'local', 'shell', '终端'], icon: SquareTerminal, iconClass: 'text-sky-400' },
+  { act: 'open-settings', label: '设置中心（终端外观 / 片段 / 分组）', shortcutId: 'openSettings', keywords: ['设置', '外观', '片段', '分组', '安全', 'settings'], icon: Settings, iconClass: 'text-slate-400' }
 ]
 
 const groups = computed<PaletteGroup[]>(() => {
   const q = normalizedQuery.value
+
+  // 活动 SSH 会话中展示可用命令片段，支持按标题/分类/说明/命令模糊检索
+  const visibleSnippets = props.hasActiveSsh
+    ? settings.snippets.filter(s => {
+        if (!isSnippetVisibleForGroup(s, props.activeGroupId)) return false
+        if (!q) return true
+        return (
+          s.label.toLowerCase().includes(q) ||
+          s.cmd.toLowerCase().includes(q) ||
+          snippetCategoryOf(s).toLowerCase().includes(q) ||
+          (s.description || '').toLowerCase().includes(q)
+        )
+      })
+    : []
+
+  const snippetGroup: PaletteGroup = {
+    key: 'snippets',
+    label: '命令片段（当前终端）',
+    items: (q ? visibleSnippets : visibleSnippets.slice(0, 6)).map(s => ({
+      key: `snippet-${s.id}`,
+      label: hasSnippetParams(s.cmd) ? `${s.label}  [含参数]` : s.label,
+      hint: `${snippetCategoryOf(s)} · ${s.cmd.trim()}`,
+      icon: Zap,
+      iconClass: 'text-amber-400',
+      run: () => {
+        emit('run-snippet', s)
+        emit('close')
+      }
+    }))
+  }
+
   const recentGroup: PaletteGroup = {
     key: 'recent',
     label: '最近连接',
@@ -172,7 +213,7 @@ const groups = computed<PaletteGroup[]>(() => {
       .map(a => ({
         key: `action-${a.act}`,
         label: a.label,
-        hint: a.hint,
+        hint: a.shortcutId ? shortcutHint(a.shortcutId) : (a.staticHint || ''),
         icon: a.icon,
         iconClass: a.iconClass,
         run: () => {
@@ -182,7 +223,7 @@ const groups = computed<PaletteGroup[]>(() => {
       }))
   }
 
-  return [recentGroup, hostGroup, folderGroup, actionGroup].filter(g => g.items.length > 0)
+  return [snippetGroup, recentGroup, hostGroup, folderGroup, actionGroup].filter(g => g.items.length > 0)
 })
 
 const flatItems = computed<PaletteItem[]>(() => groups.value.flatMap(g => g.items))

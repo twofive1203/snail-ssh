@@ -1,6 +1,7 @@
 <template>
   <div
     v-if="open"
+    data-snail-modal="settings"
     class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 transition-opacity"
     @click="$emit('close')"
   >
@@ -236,66 +237,217 @@
                   </span>
                 </label>
               </div>
+              <div class="pt-2 border-t border-surface-border/60 space-y-2.5">
+                <h3 class="text-xs font-semibold text-slate-200">断线自动重连</h3>
+                <label class="flex items-start gap-2.5 cursor-pointer">
+                  <input v-model="settings.autoReconnect" type="checkbox" class="accent-emerald-500 mt-0.5" />
+                  <span>
+                    <span class="text-xs text-slate-200 block">SSH 意外断线后自动重连</span>
+                    <span class="text-[10px] text-slate-500 block leading-relaxed">
+                      采用指数退避（2s → 4s → 8s → 16s → 30s），保留终端回显历史并刷新 SFTP。
+                      认证失败、主机密钥异常、交互式 OTP 及手动取消不会进入自动重连。
+                    </span>
+                  </span>
+                </label>
+                <div v-if="settings.autoReconnect" class="flex items-center gap-3 pl-6">
+                  <label class="text-[11px] text-slate-400">最大重试次数</label>
+                  <input
+                    v-model.number="settings.autoReconnectMaxAttempts"
+                    type="number"
+                    min="1"
+                    max="20"
+                    class="w-20 bg-surface-card border border-surface-border rounded-lg px-2.5 py-1 text-xs text-white focus:outline-none focus:border-brand-500 font-mono"
+                  />
+                  <span class="text-[10px] text-slate-500">默认 5 次（1 ~ 20）</span>
+                </div>
+              </div>
+              <div class="pt-2 border-t border-surface-border/60 space-y-2.5">
+                <h3 class="text-xs font-semibold text-slate-200">命令块交互与 Zmodem</h3>
+                <label class="flex items-start gap-2.5 cursor-pointer">
+                  <input v-model="settings.commandBlocksEnabled" type="checkbox" class="accent-emerald-500 mt-0.5" />
+                  <span>
+                    <span class="text-xs text-slate-200 block">启用命令块交互（OSC 133 + 启发式回退）</span>
+                    <span class="text-[10px] text-slate-500 block leading-relaxed">
+                      自动记录每条命令的边界，支持状态/耗时标记、一键复制整段输出、上下命令跳转（<span class="font-mono">Ctrl+Shift+↑/↓</span>）与命令输出大纲折叠查看。
+                      未配置 OSC 133 时自动启用启发式轨道，且绝不自动向远端注入脚本。
+                    </span>
+                  </span>
+                </label>
+                <div v-if="settings.commandBlocksEnabled" class="pl-6 flex flex-wrap items-center gap-2 text-[10px]">
+                  <span class="text-slate-500">可选 OSC 133 集成脚本（手动写入远端 Shell 配置以获取精确退出码与耗时）：</span>
+                  <button
+                    type="button"
+                    @click="copyOsc133('bash')"
+                    class="px-2 py-0.5 rounded bg-surface-card hover:bg-surface-elevated border border-surface-border text-emerald-300 transition-colors"
+                  >
+                    复制 Bash 集成脚本
+                  </button>
+                  <button
+                    type="button"
+                    @click="copyOsc133('zsh')"
+                    class="px-2 py-0.5 rounded bg-surface-card hover:bg-surface-elevated border border-surface-border text-cyan-300 transition-colors"
+                  >
+                    复制 Zsh 集成脚本
+                  </button>
+                </div>
+                <label class="flex items-start gap-2.5 cursor-pointer">
+                  <input v-model="settings.zmodemEnabled" type="checkbox" class="accent-emerald-500 mt-0.5" />
+                  <span>
+                    <span class="text-xs text-slate-200 block">启用 Zmodem (rz / sz) 自动检测</span>
+                    <span class="text-[10px] text-slate-500 block leading-relaxed">
+                      在 SSH 终端中运行 <span class="font-mono">rz</span> / <span class="font-mono">sz</span> 时自动弹出本地文件或保存目录选择器，传输进度接入右下角传输队列，按 <span class="font-mono">Ctrl+C</span> 可随时中止。
+                      如遇特殊二进制输出误触发，可在此一键关闭。
+                    </span>
+                  </span>
+                </label>
+              </div>
             </section>
           </template>
 
           <!-- ============ 命令片段 ============ -->
           <template v-else-if="activeTab === 'snippets'">
-            <section class="space-y-2">
-              <div class="flex items-center justify-between">
+            <section class="space-y-3">
+              <div class="flex items-center justify-between gap-2">
                 <div>
-                  <h3 class="text-xs font-semibold text-slate-200">常用指令片段</h3>
-                  <p class="text-[10px] text-slate-500">显示在终端工具栏，点击即发送到当前会话</p>
+                  <h3 class="text-xs font-semibold text-slate-200">常用指令片段（支持参数化模板）</h3>
+                  <p class="text-[10px] text-slate-500">
+                    钉选片段显示在终端顶栏，全部片段可在终端「片段库」与 <span class="font-mono">Ctrl+K</span> 中搜索执行
+                  </p>
                 </div>
                 <button
                   @click="addSnippet"
-                  class="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-500 hover:bg-brand-600 text-slate-950 font-semibold text-[11px] transition-all"
+                  class="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-brand-500 hover:bg-brand-600 text-slate-950 font-semibold text-[11px] transition-all shrink-0"
                 >
                   <Plus class="w-3 h-3" />
                   <span>新增</span>
                 </button>
               </div>
 
-              <div v-if="settings.snippets.length === 0" class="text-[11px] text-slate-500 py-6 text-center border border-dashed border-surface-border rounded-lg">
-                还没有片段，点击「新增」添加第一条
+              <!-- 参数语法示例提示 -->
+              <div class="px-3 py-2 rounded-lg bg-surface-card/60 border border-surface-border/80 text-[10px] text-slate-400 leading-relaxed">
+                参数语法：使用 <span class="font-mono text-amber-300" v-text="'{{变量名}}'"></span> 或
+                <span class="font-mono text-amber-300" v-text="'{{变量名:默认值}}'"></span>，例如
+                <code class="font-mono text-emerald-300 bg-surface-highlight px-1 py-0.5 rounded" v-text="'docker logs --tail={{lines:200}} -f {{container}}'"></code>。
+                纯静态片段点击直接发送，含参数片段会弹出填参预览框。
               </div>
 
-              <div v-for="(s, i) in settings.snippets" :key="s.id" class="flex items-center gap-2">
+              <!-- 分类筛选与搜索 -->
+              <div class="flex flex-wrap items-center gap-1.5">
+                <button
+                  v-for="cat in snippetCategories"
+                  :key="cat"
+                  @click="snippetCategoryFilter = cat"
+                  class="px-2 py-0.5 rounded-full text-[10px] border transition-colors"
+                  :class="snippetCategoryFilter === cat
+                    ? 'bg-brand-500/15 text-emerald-300 border-brand-500/40'
+                    : 'bg-surface-card text-slate-400 border-surface-border hover:text-slate-200'"
+                >
+                  {{ cat === '__all__' ? '全部分类' : cat }}
+                </button>
                 <input
-                  v-model="s.label"
+                  v-model="snippetSearchQuery"
                   type="text"
-                  placeholder="显示名称"
-                  class="w-40 shrink-0 bg-surface-card border border-surface-border rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none focus:border-brand-500 font-mono"
+                  placeholder="搜索片段..."
+                  class="ml-auto w-40 bg-surface-card border border-surface-border rounded-lg px-2.5 py-1 text-[11px] text-white placeholder:text-slate-500 focus:outline-none focus:border-brand-500"
                 />
+              </div>
+
+              <div v-if="filteredSnippets.length === 0" class="text-[11px] text-slate-500 py-6 text-center border border-dashed border-surface-border rounded-lg">
+                {{ settings.snippets.length === 0 ? '还没有片段，点击「新增」添加第一条' : '当前筛选下没有匹配的片段' }}
+              </div>
+
+              <div
+                v-for="entry in filteredSnippets"
+                :key="entry.item.id"
+                class="p-2.5 rounded-lg bg-surface-card/60 border border-surface-border space-y-2"
+              >
+                <div class="flex items-center gap-2">
+                  <input
+                    v-model="entry.item.label"
+                    type="text"
+                    placeholder="显示名称"
+                    class="w-36 shrink-0 bg-surface-card border border-surface-border rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none focus:border-brand-500 font-mono"
+                  />
+                  <input
+                    v-model="entry.item.category"
+                    type="text"
+                    placeholder="分类（默认）"
+                    class="w-28 shrink-0 bg-surface-card border border-surface-border rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none focus:border-brand-500"
+                  />
+                  <input
+                    v-model="entry.item.description"
+                    type="text"
+                    placeholder="简短说明（可选）"
+                    class="flex-1 min-w-0 bg-surface-card border border-surface-border rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none focus:border-brand-500"
+                  />
+                  <label class="flex items-center gap-1 text-[10px] text-slate-300 cursor-pointer shrink-0" title="勾选后显示在终端顶部快捷栏">
+                    <input
+                      type="checkbox"
+                      :checked="entry.item.pinned !== false"
+                      @change="entry.item.pinned = ($event.target as HTMLInputElement).checked"
+                      class="accent-emerald-500"
+                    />
+                    <span>顶栏钉选</span>
+                  </label>
+                  <button
+                    @click="moveSnippet(entry.index, -1)"
+                    :disabled="entry.index === 0"
+                    class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed"
+                    title="上移"
+                  >
+                    <ChevronUp class="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    @click="moveSnippet(entry.index, 1)"
+                    :disabled="entry.index === settings.snippets.length - 1"
+                    class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed"
+                    title="下移"
+                  >
+                    <ChevronDown class="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    @click="settings.snippets.splice(entry.index, 1)"
+                    class="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 transition-colors"
+                    title="删除"
+                  >
+                    <Trash2 class="w-3.5 h-3.5" />
+                  </button>
+                </div>
+
                 <input
-                  v-model="s.cmd"
+                  v-model="entry.item.cmd"
                   type="text"
-                  placeholder="发送到终端的命令（可含换行）"
-                  class="flex-1 bg-surface-card border border-surface-border rounded-lg px-2 py-1.5 text-[11px] text-white focus:outline-none focus:border-brand-500 font-mono"
+                  placeholder="发送到终端的命令（支持 {{变量}} / {{变量:默认值}}，末尾带 \n 立即执行）"
+                  class="w-full bg-surface-card border border-surface-border rounded-lg px-2.5 py-1.5 text-[11px] text-emerald-300 focus:outline-none focus:border-brand-500 font-mono"
                 />
-                <button
-                  @click="moveSnippet(i, -1)"
-                  :disabled="i === 0"
-                  class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed"
-                  title="上移"
-                >
-                  <ChevronUp class="w-3.5 h-3.5" />
-                </button>
-                <button
-                  @click="moveSnippet(i, 1)"
-                  :disabled="i === settings.snippets.length - 1"
-                  class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white disabled:opacity-30 disabled:cursor-not-allowed"
-                  title="下移"
-                >
-                  <ChevronDown class="w-3.5 h-3.5" />
-                </button>
-                <button
-                  @click="settings.snippets.splice(i, 1)"
-                  class="p-1 rounded hover:bg-rose-500/15 text-slate-400 hover:text-rose-400 transition-colors"
-                  title="删除"
-                >
-                  <Trash2 class="w-3.5 h-3.5" />
-                </button>
+
+                <!-- 适用主机分组 -->
+                <div class="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500">
+                  <span>适用分组:</span>
+                  <button
+                    type="button"
+                    @click="entry.item.groupIds = undefined"
+                    class="px-1.5 py-0.5 rounded border transition-colors"
+                    :class="!entry.item.groupIds || entry.item.groupIds.length === 0
+                      ? 'bg-brand-500/15 text-emerald-300 border-brand-500/40'
+                      : 'bg-surface-card text-slate-400 border-surface-border hover:text-slate-200'"
+                  >
+                    全部主机
+                  </button>
+                  <button
+                    v-for="g in settings.groups"
+                    :key="g.id"
+                    type="button"
+                    @click="toggleSnippetGroup(entry.item, g.id)"
+                    class="px-1.5 py-0.5 rounded border transition-colors flex items-center gap-1"
+                    :class="entry.item.groupIds?.includes(g.id)
+                      ? 'bg-brand-500/15 text-emerald-300 border-brand-500/40'
+                      : 'bg-surface-card text-slate-400 border-surface-border hover:text-slate-200'"
+                  >
+                    <span class="w-1.5 h-1.5 rounded-full" :class="groupColorOf(g.color).dot"></span>
+                    <span>{{ g.label }}</span>
+                  </button>
+                </div>
               </div>
 
               <p class="text-[10px] text-slate-500 leading-relaxed pt-1">
@@ -557,24 +709,105 @@
 
           <!-- ============ 快捷键 ============ -->
           <template v-else>
-            <section class="space-y-2">
-              <h3 class="text-xs font-semibold text-slate-200">全局快捷键</h3>
-              <div class="rounded-lg border border-surface-border overflow-hidden">
-                <div
-                  v-for="(item, i) in shortcutList"
-                  :key="item.keys"
-                  class="flex items-center justify-between px-3 py-2 text-[11px]"
-                  :class="i % 2 === 0 ? 'bg-surface-card/40' : ''"
+            <section class="space-y-2.5">
+              <div class="flex items-center justify-between">
+                <div>
+                  <h3 class="text-xs font-semibold text-slate-200">快捷键自定义</h3>
+                  <p class="text-[10px] text-slate-500">
+                    点击右侧键帽录制新组合键，按 <span class="font-mono">Esc</span> 取消；保留键（如 <span class="font-mono">Ctrl+C/D/Z</span>）与无修饰单键不允许绑定。
+                  </p>
+                </div>
+                <button
+                  @click="resetAllShortcuts"
+                  class="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-surface-card hover:bg-surface-elevated border border-surface-border text-[11px] text-slate-300 hover:text-white transition-colors shrink-0"
                 >
-                  <span class="text-slate-300">{{ item.label }}</span>
-                  <kbd class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-highlight text-slate-300 border border-surface-border">
-                    {{ item.keys }}
-                  </kbd>
+                  <RotateCcw class="w-3 h-3" />
+                  <span>恢复全部默认</span>
+                </button>
+              </div>
+
+              <!-- 冲突确认条 -->
+              <div
+                v-if="pendingConflict"
+                class="p-2.5 rounded-lg bg-rose-500/10 border border-rose-500/35 flex items-center justify-between gap-3 text-[11px]"
+              >
+                <div class="text-rose-200 leading-relaxed">
+                  组合键 <kbd class="font-mono px-1 py-0.5 rounded bg-rose-500/20 text-rose-100">{{ formatShortcutDisplay(pendingConflict.combo) }}</kbd>
+                  已被「<span class="font-semibold">{{ shortcutLabelOf(pendingConflict.conflictAction) }}</span>」占用。
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                  <button
+                    @click="confirmOverrideShortcut"
+                    class="px-2.5 py-1 rounded bg-rose-500 hover:bg-rose-600 text-white text-[11px] font-medium transition-colors"
+                  >
+                    覆盖
+                  </button>
+                  <button
+                    @click="pendingConflict = null"
+                    class="px-2.5 py-1 rounded bg-surface-card hover:bg-surface-elevated border border-surface-border text-slate-300 text-[11px] transition-colors"
+                  >
+                    取消
+                  </button>
                 </div>
               </div>
+
+              <div class="rounded-lg border border-surface-border overflow-hidden">
+                <div
+                  v-for="(item, i) in SHORTCUT_META_LIST"
+                  :key="item.id"
+                  class="flex items-center justify-between px-3 py-2 text-[11px] gap-2"
+                  :class="i % 2 === 0 ? 'bg-surface-card/40' : ''"
+                >
+                  <div class="min-w-0">
+                    <span class="text-slate-200">{{ item.label }}</span>
+                    <span v-if="item.extraHint" class="ml-2 text-[10px] text-slate-500">({{ item.extraHint }})</span>
+                  </div>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      @click="startRecordingShortcut(item.id)"
+                      class="font-mono text-[10px] px-2 py-0.5 rounded border transition-colors min-w-[96px] text-center"
+                      :class="recordingAction === item.id
+                        ? 'bg-brand-500/20 text-brand-300 border-brand-500 animate-pulse'
+                        : isCustomShortcut(item.id)
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/40 hover:border-emerald-400'
+                          : 'bg-surface-highlight text-slate-300 border-surface-border hover:border-slate-500'"
+                      :title="recordingAction === item.id ? '请按下新的组合键，Esc 取消' : '点击修改快捷键'"
+                    >
+                      {{ recordingAction === item.id ? '请按下组合键…' : formatShortcutDisplay(getShortcutCombo(item.id, settings.shortcuts)) }}
+                    </button>
+                    <button
+                      v-if="isCustomShortcut(item.id)"
+                      type="button"
+                      @click="resetSingleShortcut(item.id)"
+                      class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white transition-colors"
+                      title="恢复默认"
+                    >
+                      <RotateCcw class="w-3 h-3" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <div class="pt-1 space-y-1.5">
+                <h4 class="text-[11px] font-medium text-slate-400">固定导航快捷键（不可修改）</h4>
+                <div class="rounded-lg border border-surface-border/70 overflow-hidden">
+                  <div
+                    v-for="(item, i) in fixedShortcutList"
+                    :key="item.keys"
+                    class="flex items-center justify-between px-3 py-1.5 text-[11px]"
+                    :class="i % 2 === 0 ? 'bg-surface-card/25' : ''"
+                  >
+                    <span class="text-slate-400">{{ item.label }}</span>
+                    <kbd class="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-highlight/70 text-slate-400 border border-surface-border/70">
+                      {{ item.keys }}
+                    </kbd>
+                  </div>
+                </div>
+              </div>
+
               <p class="text-[10px] text-slate-500 leading-relaxed">
-                快捷键暂不支持自定义（后续版本提供）。终端聚焦时，<span class="font-mono">Ctrl+K</span> 等全局组合键会透传给远端，避免打断
-                <span class="font-mono">readline</span> 操作。
+                终端聚焦时，全局快捷键（如 <span class="font-mono">Ctrl+K</span>）仍会优先透传给远端 Shell，避免打断 <span class="font-mono">readline</span> 操作。
               </p>
             </section>
 
@@ -625,7 +858,19 @@ import {
 } from '@/composables/useAppSettings'
 import { confirmDialog, dialogState } from '@/composables/useDialog'
 import { getStorageHealthApi, getShellMenuStatusApi, setShellMenuEnabledApi } from '@/api/tauri'
-import type { ShellMenuStatus, StorageHealth } from '@/types'
+import type { ShellMenuStatus, ShortcutActionId, SnippetItem, StorageHealth } from '@/types'
+import { snippetCategoryOf } from '@/utils/snippetTemplate'
+import { BASH_OSC133_SNIPPET, ZSH_OSC133_SNIPPET } from '@/composables/useCommandBlocks'
+import {
+  DEFAULT_SHORTCUTS,
+  SHORTCUT_META_LIST,
+  detectShortcutConflict,
+  formatShortcutDisplay,
+  getShortcutCombo,
+  normalizeKeyEvent,
+  shortcutLabelOf,
+  validateShortcutCombo
+} from '@/utils/shortcuts'
 
 const props = defineProps<{ open: boolean; initialTab?: string }>()
 const emit = defineEmits<{
@@ -646,21 +891,78 @@ const tabs = [
 type TabKey = typeof tabs[number]['key']
 const activeTab = ref<TabKey>('terminal')
 
-const shortcutList = [
-  { label: '全局命令面板 / 快速搜索', keys: 'Ctrl + K' },
-  { label: '新建服务器配置', keys: 'Ctrl + N' },
-  { label: '快速连接（临时会话）', keys: 'Ctrl + Shift + N' },
-  { label: '展开 / 折叠传输任务抽屉', keys: 'Ctrl + T' },
-  { label: '打开设置中心', keys: 'Ctrl + ,' },
-  { label: '切换终端标签（下一个 / 上一个）', keys: 'Ctrl + Tab / Ctrl + Shift + Tab' },
+const copyOsc133 = async (shell: 'bash' | 'zsh') => {
+  const script = shell === 'bash' ? BASH_OSC133_SNIPPET : ZSH_OSC133_SNIPPET
+  try {
+    await navigator.clipboard.writeText(script)
+    emit('toast', `已复制 ${shell === 'bash' ? 'Bash' : 'Zsh'} OSC 133 集成脚本`, 'success')
+  } catch {
+    emit('toast', '复制失败，请检查剪贴板权限', 'warning')
+  }
+}
+
+const fixedShortcutList = [
   { label: '切换到第 1~9 个终端标签', keys: 'Ctrl + 1 … 9' },
-  { label: '唤出 / 收起命令输入框', keys: 'Ctrl + Enter' },
-  { label: '终端内查找', keys: 'Ctrl + F' },
-  { label: '复制选中内容', keys: 'Ctrl + Shift + C / Ctrl + Insert' },
-  { label: '粘贴', keys: 'Ctrl + Shift + V / Shift + Insert' },
   { label: '退出弹窗 / 关闭搜索条', keys: 'ESC' },
   { label: '历史补全：选中后写入命令行', keys: '↑↓ 选中，Enter 补全' }
 ]
+
+const recordingAction = ref<ShortcutActionId | null>(null)
+const pendingConflict = ref<{ action: ShortcutActionId; combo: string; conflictAction: ShortcutActionId } | null>(null)
+
+const isCustomShortcut = (action: ShortcutActionId): boolean => {
+  const custom = settings.shortcuts?.[action]
+  return !!custom && custom !== DEFAULT_SHORTCUTS[action]
+}
+
+const applyShortcut = (action: ShortcutActionId, combo: string) => {
+  const next = { ...(settings.shortcuts || {}) }
+  if (combo === DEFAULT_SHORTCUTS[action]) {
+    delete next[action]
+  } else {
+    next[action] = combo
+  }
+  settings.shortcuts = next
+}
+
+const startRecordingShortcut = (action: ShortcutActionId) => {
+  pendingConflict.value = null
+  recordingAction.value = recordingAction.value === action ? null : action
+}
+
+const resetSingleShortcut = (action: ShortcutActionId) => {
+  const next = { ...(settings.shortcuts || {}) }
+  delete next[action]
+  settings.shortcuts = next
+  if (pendingConflict.value?.action === action) pendingConflict.value = null
+  emit('toast', `已恢复「${shortcutLabelOf(action)}」为默认快捷键`, 'info')
+}
+
+const resetAllShortcuts = () => {
+  settings.shortcuts = {}
+  recordingAction.value = null
+  pendingConflict.value = null
+  emit('toast', '已恢复全部默认快捷键', 'success')
+}
+
+const confirmOverrideShortcut = () => {
+  if (!pendingConflict.value) return
+  const { action, combo, conflictAction } = pendingConflict.value
+  const oldCombo = getShortcutCombo(action, settings.shortcuts)
+  const next = { ...(settings.shortcuts || {}) }
+  // 互换或回退原动作，避免被覆盖的动作同时撞键
+  if (oldCombo && oldCombo !== combo) {
+    if (oldCombo === DEFAULT_SHORTCUTS[conflictAction]) delete next[conflictAction]
+    else next[conflictAction] = oldCombo
+  } else {
+    delete next[conflictAction]
+  }
+  if (combo === DEFAULT_SHORTCUTS[action]) delete next[action]
+  else next[action] = combo
+  settings.shortcuts = next
+  pendingConflict.value = null
+  emit('toast', `已更新「${shortcutLabelOf(action)}」快捷键`, 'success')
+}
 
 const uid = (prefix: string) => `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1000)}`
 
@@ -702,8 +1004,49 @@ const refreshStorageHealth = async () => {
   }
 }
 
+const snippetCategoryFilter = ref<string>('__all__')
+const snippetSearchQuery = ref('')
+
+const snippetCategories = computed<string[]>(() => {
+  const cats = new Set<string>()
+  for (const s of settings.snippets) cats.add(snippetCategoryOf(s))
+  return ['__all__', ...Array.from(cats)]
+})
+
+const filteredSnippets = computed(() => {
+  const q = snippetSearchQuery.value.trim().toLowerCase()
+  return settings.snippets
+    .map((item, index) => ({ item, index }))
+    .filter(({ item }) => {
+      if (snippetCategoryFilter.value !== '__all__' && snippetCategoryOf(item) !== snippetCategoryFilter.value) {
+        return false
+      }
+      if (!q) return true
+      return (
+        item.label.toLowerCase().includes(q) ||
+        item.cmd.toLowerCase().includes(q) ||
+        (item.category || '').toLowerCase().includes(q) ||
+        (item.description || '').toLowerCase().includes(q)
+      )
+    })
+})
+
+const toggleSnippetGroup = (item: SnippetItem, groupId: string) => {
+  const list = [...(item.groupIds || [])]
+  const idx = list.indexOf(groupId)
+  if (idx >= 0) list.splice(idx, 1)
+  else list.push(groupId)
+  item.groupIds = list.length > 0 ? list : undefined
+}
+
 const addSnippet = () => {
-  settings.snippets.push({ id: uid('snip'), label: '', cmd: '' })
+  settings.snippets.push({
+    id: uid('snip'),
+    label: '',
+    cmd: '',
+    category: snippetCategoryFilter.value !== '__all__' ? snippetCategoryFilter.value : undefined,
+    pinned: true
+  })
 }
 
 const moveSnippet = (index: number, delta: number) => {
@@ -760,6 +1103,31 @@ const handleReset = async () => {
 
 const onKeydown = (e: KeyboardEvent) => {
   if (!props.open || dialogState.open) return
+  if (recordingAction.value) {
+    e.preventDefault()
+    e.stopPropagation()
+    if (e.key === 'Escape') {
+      recordingAction.value = null
+      return
+    }
+    const combo = normalizeKeyEvent(e)
+    if (!combo) return
+    const err = validateShortcutCombo(combo)
+    if (err) {
+      emit('toast', err, 'warning')
+      return
+    }
+    const targetAction = recordingAction.value
+    recordingAction.value = null
+    const conflict = detectShortcutConflict(targetAction, combo, settings.shortcuts)
+    if (conflict) {
+      pendingConflict.value = { action: targetAction, combo, conflictAction: conflict }
+      return
+    }
+    applyShortcut(targetAction, combo)
+    emit('toast', `已设置「${shortcutLabelOf(targetAction)}」为 ${formatShortcutDisplay(combo)}`, 'success')
+    return
+  }
   if (e.key === 'Escape') {
     e.preventDefault()
     void flushSettings()
@@ -773,6 +1141,8 @@ watch(() => props.open, (val) => {
     const target = tabs.find(t => t.key === props.initialTab)
     activeTab.value = (target?.key as TabKey) || activeTab.value
   } else {
+    recordingAction.value = null
+    pendingConflict.value = null
     void flushSettings()
   }
 })

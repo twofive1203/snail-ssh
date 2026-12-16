@@ -101,6 +101,8 @@ pub fn preview_ssh_config(path: Option<String>) -> Result<ImportPreview, String>
             jump_host_ids: Vec::new(),
             proxy: None,
             forwards: collect_forwards(alias, &resolved),
+            startup_command: None,
+            startup_delay_ms: None,
         });
     }
 
@@ -257,6 +259,8 @@ fn resolve_jumps(
                 jump_host_ids: Vec::new(),
                 proxy: None,
                 forwards: Vec::new(),
+                startup_command: None,
+                startup_delay_ms: None,
             });
         }
     }

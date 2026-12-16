@@ -2,6 +2,7 @@ use crate::authprompt::AuthPrompter;
 use crate::conn::Conn;
 use crate::model::{JumpHop, PortForward, ProxyConfig};
 use crate::rt;
+use crate::zmodem::{self, ZmodemCancelSignal, ZmodemDecision, ZmodemDetector, ZmodemDonePayload, ZmodemOfferPayload};
 use parking_lot::Mutex;
 use russh::ChannelMsg;
 use serde::{Deserialize, Serialize};
@@ -669,6 +670,10 @@ pub struct ActiveSession {
     log_sink: Arc<Mutex<Option<LogSink>>>,
     /// 后续 SFTP / 探测要重新认证时，用它向界面提问（OTP）
     app: AppHandle,
+    /// 当前会话是否处于 Zmodem 协议传输模式（此时暂停普通键盘输入，仅响应 Ctrl+C 中止）
+    zmodem_active: Arc<AtomicBool>,
+    zmodem_decision_tx: tokio_mpsc::Sender<ZmodemDecision>,
+    zmodem_cancel_tx: tokio_mpsc::Sender<ZmodemCancelSignal>,
 }
 
 /// 终端 shell 的写输入 / 改窗口 / 关闭指令
@@ -746,6 +751,8 @@ pub struct SshManager {
     metrics_watcher_started: Arc<AtomicBool>,
     /// 目标变更时的立即唤醒：切到新会话不等整个周期就能出第一帧数据
     metrics_wake: Arc<tokio::sync::Notify>,
+    /// 全局 Zmodem 自动检测开关（默认 true，遇奇异二进制误触发时前端可一键关闭）
+    zmodem_enabled: Arc<AtomicBool>,
 }
 
 impl SshManager {
@@ -756,7 +763,51 @@ impl SshManager {
             metrics_target: Arc::new(Mutex::new(MetricsTargetSlot::default())),
             metrics_watcher_started: Arc::new(AtomicBool::new(false)),
             metrics_wake: Arc::new(tokio::sync::Notify::new()),
+            zmodem_enabled: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    pub fn set_zmodem_enabled(&self, enabled: bool) {
+        self.zmodem_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn zmodem_accept_upload(
+        &self,
+        session_id: &str,
+        local_paths: Vec<String>,
+        task_id: String,
+    ) -> Result<(), String> {
+        let active = self.get_active(session_id)?;
+        active
+            .zmodem_decision_tx
+            .try_send(ZmodemDecision::AcceptUpload {
+                paths: local_paths,
+                task_id,
+            })
+            .map_err(|_| "Zmodem 通道未就绪或已超时".into())
+    }
+
+    pub fn zmodem_accept_download(
+        &self,
+        session_id: &str,
+        target_dir: String,
+        task_id: String,
+    ) -> Result<(), String> {
+        let active = self.get_active(session_id)?;
+        active
+            .zmodem_decision_tx
+            .try_send(ZmodemDecision::AcceptDownload {
+                target_dir,
+                task_id,
+            })
+            .map_err(|_| "Zmodem 通道未就绪或已超时".into())
+    }
+
+    pub fn zmodem_cancel(&self, session_id: &str) -> Result<(), String> {
+        let active = self.get_active(session_id)?;
+        let _ = active.zmodem_decision_tx.try_send(ZmodemDecision::Cancel);
+        let _ = active.zmodem_cancel_tx.try_send(ZmodemCancelSignal::Cancel);
+        Ok(())
     }
 
     pub fn create_session(
@@ -768,16 +819,22 @@ impl SshManager {
         let is_alive = Arc::new(AtomicBool::new(true));
         let log_sink: Arc<Mutex<Option<LogSink>>> = Arc::new(Mutex::new(None));
         let banner: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+        let zmodem_active = Arc::new(AtomicBool::new(false));
+        let (zmodem_decision_tx, zmodem_decision_rx) = tokio_mpsc::channel(4);
+        let (zmodem_cancel_tx, zmodem_cancel_rx) = tokio_mpsc::channel(4);
 
         let stdout_event = format!("ssh-stdout-{}", session_id);
         let closed_event = format!("ssh-closed-{}", session_id);
 
         let forward_session_id = session_id.clone();
+        let zmodem_session_id = session_id.clone();
+        let zmodem_enabled = Arc::clone(&self.zmodem_enabled);
         let (conn, shell) = rt::block_on({
             let config = config.clone();
             let is_alive = Arc::clone(&is_alive);
             let log_sink = Arc::clone(&log_sink);
             let banner = Arc::clone(&banner);
+            let zmodem_active = Arc::clone(&zmodem_active);
             let app = app_handle.clone();
             async move {
                 let conn = Conn::connect_async(config.clone(), Some(AuthPrompter::new(app.clone()))).await?;
@@ -798,6 +855,14 @@ impl SshManager {
                 *banner.lock() = read_initial_output(&mut channel).await;
 
                 let (tx, rx) = tokio_mpsc::channel(SHELL_COMMAND_CAPACITY);
+                let zmodem_ctx = ZmodemPumpCtx {
+                    session_id: zmodem_session_id,
+                    app: app.clone(),
+                    enabled: zmodem_enabled,
+                    active: zmodem_active,
+                    decision_rx: zmodem_decision_rx,
+                    cancel_rx: zmodem_cancel_rx,
+                };
                 let task = spawn_shell_pump(
                     channel,
                     rx,
@@ -806,6 +871,7 @@ impl SshManager {
                     closed_event,
                     Arc::clone(&is_alive),
                     Arc::clone(&log_sink),
+                    Some(zmodem_ctx),
                 );
                 Ok::<_, String>((
                     conn,
@@ -826,6 +892,9 @@ impl SshManager {
             banner,
             log_sink,
             app: app_handle.clone(),
+            zmodem_active,
+            zmodem_decision_tx,
+            zmodem_cancel_tx,
         });
         self.sessions.lock().insert(session_id.clone(), active);
         Ok(session_id)
@@ -852,6 +921,14 @@ impl SshManager {
             let active = self.get_active(session_id)?;
             if !active.is_alive.load(Ordering::Relaxed) {
                 return Err("会话已断开".into());
+            }
+            // Zmodem 传输期间拦截普通键盘输入，防止破坏二进制帧；仅 Ctrl+C (0x03) 触发安全中止
+            if active.zmodem_active.load(Ordering::Relaxed) {
+                if data.as_bytes().contains(&0x03) {
+                    let _ = active.zmodem_decision_tx.try_send(ZmodemDecision::Cancel);
+                    let _ = active.zmodem_cancel_tx.try_send(ZmodemCancelSignal::Cancel);
+                }
+                return Ok(());
             }
             active.shell.tx.clone()
         };
@@ -1197,6 +1274,16 @@ fn publish_output(
     }
 }
 
+/// Zmodem 通道上下文：仅在真实交互 SSH 会话中传入输出泵，单测可传 None。
+struct ZmodemPumpCtx {
+    session_id: String,
+    app: AppHandle,
+    enabled: Arc<AtomicBool>,
+    active: Arc<AtomicBool>,
+    decision_rx: tokio_mpsc::Receiver<ZmodemDecision>,
+    cancel_rx: tokio_mpsc::Receiver<ZmodemCancelSignal>,
+}
+
 /// 启动 shell 输出泵：独占通道，一边转发远端输出，一边执行上游的写/改窗口/关闭指令。
 fn spawn_shell_pump(
     mut channel: crate::conn::ShellChannel,
@@ -1206,9 +1293,11 @@ fn spawn_shell_pump(
     closed_event: String,
     is_alive: Arc<AtomicBool>,
     log_sink: Arc<Mutex<Option<LogSink>>>,
+    mut zmodem_ctx: Option<ZmodemPumpCtx>,
 ) -> tokio::task::JoinHandle<()> {
     rt::spawn(async move {
         let mut pending: Vec<u8> = Vec::new();
+        let mut detector = ZmodemDetector::new();
         let mut exit_reason: Option<&'static str> = None;
         let mut log_backpressure_warned = false;
         let mut log_binary_warned = false;
@@ -1218,6 +1307,148 @@ fn spawn_shell_pump(
                 message = channel.wait() => match message {
                     Some(ChannelMsg::Data { data })
                     | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                        // Zmodem 必须在 UTF-8 解码前对原始字节进行拦截
+                        let zmodem_hit = if let Some(ctx) = zmodem_ctx.as_ref() {
+                            if ctx.enabled.load(Ordering::Relaxed) {
+                                detector.scan(&data)
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+
+                        if let Some(hit) = zmodem_hit {
+                            if !hit.prefix.is_empty() {
+                                let text = decode_stream(&mut pending, &hit.prefix);
+                                publish_output(
+                                    sink.as_ref(),
+                                    &stdout_event,
+                                    text,
+                                    &log_sink,
+                                    &mut log_backpressure_warned,
+                                    &mut log_binary_warned,
+                                );
+                            }
+                            if let Some(ctx) = zmodem_ctx.as_mut() {
+                                // 清空可能残留的历史决策/取消信号
+                                while ctx.decision_rx.try_recv().is_ok() {}
+                                while ctx.cancel_rx.try_recv().is_ok() {}
+                                ctx.active.store(true, Ordering::SeqCst);
+
+                                let _ = ctx.app.emit(
+                                    &format!("ssh-zmodem-offer-{}", ctx.session_id),
+                                    ZmodemOfferPayload {
+                                        session_id: ctx.session_id.clone(),
+                                        direction: hit.direction,
+                                    },
+                                );
+
+                                let mut initial_buf = hit.zmodem_bytes;
+                                let decision = zmodem::wait_for_decision(
+                                    &mut channel,
+                                    &mut ctx.decision_rx,
+                                    &mut ctx.cancel_rx,
+                                    &mut initial_buf,
+                                )
+                                .await;
+
+                                match decision {
+                                    Some(ZmodemDecision::AcceptUpload { paths, task_id }) => {
+                                        let res = zmodem::run_upload(
+                                            &mut channel,
+                                            &mut ctx.cancel_rx,
+                                            initial_buf,
+                                            paths,
+                                            &task_id,
+                                            &ctx.app,
+                                        )
+                                        .await;
+                                        match res {
+                                            Ok(msg) => {
+                                                sink.send(&stdout_event, format!("\r\n\x1b[32m[Zmodem] {}\x1b[0m\r\n", msg));
+                                                let _ = ctx.app.emit(
+                                                    &format!("ssh-zmodem-done-{}", ctx.session_id),
+                                                    ZmodemDonePayload {
+                                                        session_id: ctx.session_id.clone(),
+                                                        task_id,
+                                                        direction: hit.direction,
+                                                        ok: true,
+                                                        cancelled: false,
+                                                        message: msg,
+                                                    },
+                                                );
+                                            }
+                                            Err((cancelled, msg)) => {
+                                                sink.send(&stdout_event, format!("\r\n\x1b[33m[Zmodem] {}\x1b[0m\r\n", msg));
+                                                let _ = ctx.app.emit(
+                                                    &format!("ssh-zmodem-done-{}", ctx.session_id),
+                                                    ZmodemDonePayload {
+                                                        session_id: ctx.session_id.clone(),
+                                                        task_id,
+                                                        direction: hit.direction,
+                                                        ok: false,
+                                                        cancelled,
+                                                        message: msg,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Some(ZmodemDecision::AcceptDownload { target_dir, task_id }) => {
+                                        let res = zmodem::run_download(
+                                            &mut channel,
+                                            &mut ctx.cancel_rx,
+                                            initial_buf,
+                                            target_dir,
+                                            &task_id,
+                                            &ctx.app,
+                                        )
+                                        .await;
+                                        match res {
+                                            Ok(msg) => {
+                                                sink.send(&stdout_event, format!("\r\n\x1b[32m[Zmodem] {}\x1b[0m\r\n", msg));
+                                                let _ = ctx.app.emit(
+                                                    &format!("ssh-zmodem-done-{}", ctx.session_id),
+                                                    ZmodemDonePayload {
+                                                        session_id: ctx.session_id.clone(),
+                                                        task_id,
+                                                        direction: hit.direction,
+                                                        ok: true,
+                                                        cancelled: false,
+                                                        message: msg,
+                                                    },
+                                                );
+                                            }
+                                            Err((cancelled, msg)) => {
+                                                sink.send(&stdout_event, format!("\r\n\x1b[33m[Zmodem] {}\x1b[0m\r\n", msg));
+                                                let _ = ctx.app.emit(
+                                                    &format!("ssh-zmodem-done-{}", ctx.session_id),
+                                                    ZmodemDonePayload {
+                                                        session_id: ctx.session_id.clone(),
+                                                        task_id,
+                                                        direction: hit.direction,
+                                                        ok: false,
+                                                        cancelled,
+                                                        message: msg,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    }
+                                    Some(ZmodemDecision::Cancel) | None => {
+                                        let _ = channel.data_bytes(zmodem::ABORT_SEQ.to_vec()).await;
+                                        sink.send(&stdout_event, "\r\n\x1b[33m[Zmodem] 已取消传输，恢复终端交互\x1b[0m\r\n".to_string());
+                                    }
+                                }
+
+                                ctx.active.store(false, Ordering::SeqCst);
+                                detector.reset();
+                                pending.clear();
+                            }
+                            continue;
+                        }
+
                         // 按 UTF-8 边界解码，避免多字节字符被分片截断出现乱码
                         let text = decode_stream(&mut pending, &data);
                         publish_output(
@@ -1988,6 +2219,7 @@ mod live_tests {
                     "closed".into(),
                     Arc::new(AtomicBool::new(true)),
                     Arc::new(Mutex::new(None)),
+                    None,
                 );
                 (tx, (banner, cwd))
             }

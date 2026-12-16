@@ -1206,6 +1206,108 @@ fn is_editable_file(name: &str) -> bool {
     EXTS.iter().any(|ext| lower.ends_with(ext))
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChunkResponse {
+    pub content: String,
+    pub start_offset: u64,
+    pub end_offset: u64,
+    pub file_size: u64,
+    pub truncated_head: bool,
+}
+
+const DEFAULT_TAIL_BYTES: u64 = 256 * 1024;
+const MAX_CHUNK_BYTES: u64 = 2 * 1024 * 1024;
+
+/// 读取远端文件末尾最多 `tail_bytes`（默认 256KB），跳过头部残缺 UTF-8 字节并对齐至首个完整行。
+pub fn sftp_read_file_tail(
+    session_arc: Arc<Conn>,
+    remote_path: &str,
+    tail_bytes: Option<u64>,
+) -> Result<FileChunkResponse, String> {
+    let conn = session_arc.as_ref();
+    let sftp = conn.sftp().map_err(|e| e.to_string())?;
+    let mut file = sftp
+        .open(Path::new(remote_path))
+        .map_err(|e| format!("打开远程文件失败: {}", e))?;
+    let file_size = file.stat().map(|s| s.size.unwrap_or(0)).unwrap_or(0);
+    let wanted = tail_bytes.unwrap_or(DEFAULT_TAIL_BYTES).clamp(4096, MAX_CHUNK_BYTES);
+    let raw_offset = file_size.saturating_sub(wanted);
+
+    if raw_offset > 0 {
+        file.seek(SeekFrom::Start(raw_offset))
+            .map_err(|e| format!("定位文件末尾失败: {}", e))?;
+    }
+
+    let to_read = file_size.saturating_sub(raw_offset).min(MAX_CHUNK_BYTES) as usize;
+    let mut buf = Vec::with_capacity(to_read);
+    file.take(to_read as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取文件末尾失败: {}", e))?;
+
+    let end_offset = raw_offset + buf.len() as u64;
+    let (advance, content) = crate::sftp_ops::align_utf8_tail_slice(&buf, raw_offset);
+    let start_offset = raw_offset + advance as u64;
+
+    Ok(FileChunkResponse {
+        content,
+        start_offset,
+        end_offset,
+        file_size,
+        truncated_head: start_offset > 0,
+    })
+}
+
+/// 按偏移读取远端文件任意一段（用于大日志向上加载更早内容或跳回文件开头）。
+pub fn sftp_read_file_chunk(
+    session_arc: Arc<Conn>,
+    remote_path: &str,
+    start_offset: u64,
+    length: u64,
+) -> Result<FileChunkResponse, String> {
+    let conn = session_arc.as_ref();
+    let sftp = conn.sftp().map_err(|e| e.to_string())?;
+    let mut file = sftp
+        .open(Path::new(remote_path))
+        .map_err(|e| format!("打开远程文件失败: {}", e))?;
+    let file_size = file.stat().map(|s| s.size.unwrap_or(0)).unwrap_or(0);
+    let clamped_len = length.clamp(1024, MAX_CHUNK_BYTES);
+
+    if start_offset >= file_size {
+        return Ok(FileChunkResponse {
+            content: String::new(),
+            start_offset: file_size,
+            end_offset: file_size,
+            file_size,
+            truncated_head: file_size > 0,
+        });
+    }
+
+    if start_offset > 0 {
+        file.seek(SeekFrom::Start(start_offset))
+            .map_err(|e| format!("定位文件偏移失败: {}", e))?;
+    }
+
+    let to_read = (file_size - start_offset).min(clamped_len) as usize;
+    let mut buf = Vec::with_capacity(to_read);
+    file.take(to_read as u64)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("读取文件分段失败: {}", e))?;
+
+    let (lead_skip, valid_end, content) =
+        crate::sftp_ops::align_utf8_chunk(&buf, start_offset > 0);
+    let actual_start = start_offset + lead_skip as u64;
+    let actual_end = start_offset + valid_end as u64;
+
+    Ok(FileChunkResponse {
+        content,
+        start_offset: actual_start,
+        end_offset: actual_end,
+        file_size,
+        truncated_head: actual_start > 0,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{is_editable_file, parse_home_marker};

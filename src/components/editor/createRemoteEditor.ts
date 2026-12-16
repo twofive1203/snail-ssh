@@ -139,6 +139,7 @@ export function createRemoteEditor(options: {
   parent: HTMLElement
   path: string
   text: string
+  initialLine?: number
   onChange: (value: string, cursor: EditorCursor) => void
 }): RemoteEditorHandle {
   const language = resolveEditorLanguage(options.path, options.text)
@@ -188,6 +189,14 @@ export function createRemoteEditor(options: {
   })
   // 配置文件通常不大。先解析完，打开时标签/代码块折叠标记就能出现，不必等空闲解析
   if (options.text.length < 512_000) forceParsing(view, view.state.doc.length, 100)
+  if (options.initialLine && options.initialLine > 1) {
+    const lineNo = Math.min(options.initialLine, view.state.doc.lines)
+    const line = view.state.doc.line(lineNo)
+    view.dispatch({
+      selection: { anchor: line.from },
+      effects: EditorView.scrollIntoView(line.from, { y: 'center' })
+    })
+  }
   view.focus()
 
   return {

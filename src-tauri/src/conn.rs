@@ -42,6 +42,14 @@ const KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 
 pub type ShellChannel = Channel<client::Msg>;
 
+/// 一次性 exec 的结构化输出（含独立 stdout / stderr / 退出码）
+#[derive(Debug, Clone)]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_status: Option<u32>,
+}
+
 /// 客户端身份校验回调：在密钥交换阶段确认主机（或主机证书）是否可信，
 /// 结果通过 Arc 槽位回传给建连流程（russh 只允许返回 bool）。
 pub struct HostKeyVerifier {
@@ -252,6 +260,61 @@ impl Conn {
 
     pub fn exec_with_timeout(&self, command: &str, timeout: Duration) -> Result<String, String> {
         rt::block_on(self.exec_async(command, timeout))
+    }
+
+    /// 同步执行一次性命令并分别返回 stdout / stderr / 退出码，供搜索、压缩、解压等需要判断成败的场景使用。
+    pub fn exec_detailed(&self, command: &str, timeout: Duration) -> Result<ExecOutput, String> {
+        rt::block_on(self.exec_detailed_async(command, timeout))
+    }
+
+    pub async fn exec_detailed_async(
+        &self,
+        command: &str,
+        timeout: Duration,
+    ) -> Result<ExecOutput, String> {
+        let mut channel = self
+            .handle
+            .channel_open_session()
+            .await
+            .map_err(|e| format!("打开命令通道失败: {}", e))?;
+        channel
+            .exec(true, command)
+            .await
+            .map_err(|e| format!("执行命令失败: {}", e))?;
+
+        let mut stdout: Vec<u8> = Vec::new();
+        let mut stderr: Vec<u8> = Vec::new();
+        let mut exit_status: Option<u32> = None;
+        let deadline = Instant::now() + timeout;
+        loop {
+            let remain = deadline.saturating_duration_since(Instant::now());
+            if remain.is_zero() {
+                break;
+            }
+            match tokio::time::timeout(remain, channel.wait()).await {
+                Err(_) => break,
+                Ok(None) => break,
+                Ok(Some(ChannelMsg::Data { data })) => stdout.extend_from_slice(&data),
+                Ok(Some(ChannelMsg::ExtendedData { data, ext })) => {
+                    if ext == 1 {
+                        stderr.extend_from_slice(&data);
+                    } else {
+                        stdout.extend_from_slice(&data);
+                    }
+                }
+                Ok(Some(ChannelMsg::ExitStatus { exit_status: code })) => {
+                    exit_status = Some(code);
+                }
+                Ok(Some(ChannelMsg::Close)) => break,
+                Ok(Some(_)) => {}
+            }
+        }
+        let _ = channel.close().await;
+        Ok(ExecOutput {
+            stdout: String::from_utf8_lossy(&stdout).to_string(),
+            stderr: String::from_utf8_lossy(&stderr).to_string(),
+            exit_status,
+        })
     }
 
     pub async fn exec_async(&self, command: &str, timeout: Duration) -> Result<String, String> {

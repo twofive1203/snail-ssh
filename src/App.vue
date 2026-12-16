@@ -62,22 +62,27 @@
       <SessionWorkspace
         v-for="s in hostSessions"
         :key="s.id"
+        :ref="el => setWorkspaceRef(s.id, el)"
         v-show="s.id === activeSessionId"
         :session="s"
         :hosts="hosts"
         :is-active="s.id === activeSessionId"
-        :refresh-signal="sftpRefreshSignal"
+        :refresh-signal="s.sftpRefreshSignal ?? 0"
         @switch-terminal-tab="(idx: number) => s.activeTerminalIndex = idx"
         @close-terminal-tab="(idx: number) => handleCloseSessionTerminalTab(s, idx)"
         @add-terminal-tab="() => handleAddTerminalTab(s)"
         @duplicate-terminal-tab="() => handleDuplicateTerminalTab(s)"
         @reconnect-terminal-tab="(idx: number) => handleReconnectTerminalTab(s, idx)"
+        @cancel-auto-reconnect="(idx: number) => handleCancelAutoReconnect(s, idx)"
         @rename-terminal-tab="(idx: number) => handleRenameTerminalTab(s, idx)"
         @copy-terminal-info="(idx: number, kind: 'ip' | 'login' | 'ssh-command') => handleCopyTerminalInfo(s, idx, kind)"
         @close-other-terminal-tabs="(idx: number) => handleCloseOtherTerminalTabs(s, idx)"
         @close-tabs-after="(idx: number) => handleCloseTerminalTabsAfter(s, idx)"
         @session-closed="(tabId: string, reason: string) => handleSessionClosed(s, tabId, reason)"
-        @edit-file="handleOpenEditor"
+        @zmodem-offer="(payload: ZmodemOfferPayload) => handleZmodemOffer(s, payload)"
+        @zmodem-done="(payload: ZmodemDonePayload) => handleZmodemDone(payload)"
+        @edit-file="(path: string, line?: number) => handleOpenEditor(s, path, line)"
+        @tail-file="(path: string) => handleOpenLogViewer(s, path)"
         @download-file="(file: SftpFileItem, path: string) => handleDownloadFile(s, file, path)"
         @download-files="(refs: RemoteFileRef[]) => handleDownloadFiles(s, refs)"
         @upload-trigger="(dir: string) => handleUploadTrigger(s, dir)"
@@ -137,7 +142,18 @@
       :open="editorOpen"
       :file-path="editingFilePath"
       :session-id="currentEditingSessionId"
+      :initial-line="editingInitialLine"
       @close="editorOpen = false"
+      @toast="triggerToast"
+    />
+
+    <!-- 弹窗 2.5: 大日志流式预览与实时追踪 (Tail) -->
+    <LogViewerModal
+      :open="logViewerOpen"
+      :file-path="logViewerFilePath"
+      :session-id="logViewerSessionId"
+      @close="logViewerOpen = false"
+      @download-file="handleDownloadFromLogViewer"
       @toast="triggerToast"
     />
 
@@ -146,10 +162,13 @@
       :open="paletteOpen"
       :hosts="hosts"
       :recents="recentHostItems"
+      :has-active-ssh="!!activeHostSession"
+      :active-group-id="activeHostSession?.host.group"
       @close="paletteOpen = false"
       @select-host="handleConnectSsh"
       @action="handlePaletteAction"
       @open-local-folder="openLocalFolderById"
+      @run-snippet="handleRunPaletteSnippet"
     />
 
     <!-- 弹窗 4: 应用内确认 / 文本输入（替代原生 confirm / prompt） -->
@@ -165,7 +184,7 @@
 
     <!-- 拖拽上传：全屏目标高亮 + 跟随鼠标的提示标签（pointer-events-none 不干扰命中判定） -->
     <div
-      v-if="dragActive && dragTargetDir"
+      v-if="dragActive && dragTargetHint"
       class="fixed inset-0 z-[55] pointer-events-none border-2 border-brand-500/70 bg-brand-500/5"
     ></div>
     <div
@@ -175,11 +194,11 @@
     >
       <div
         class="px-3 py-1.5 rounded-lg text-xs font-medium shadow-2xl border whitespace-nowrap"
-        :class="dragTargetDir
+        :class="dragTargetHint
           ? 'bg-brand-500 text-white border-brand-400'
           : 'bg-surface-sidebar/95 text-slate-300 border-surface-border'"
       >
-        {{ dragTargetDir ? `释放以上传到 ${dragTargetDir}` : '请拖拽到左侧文件树区域' }}
+        {{ dragTargetHint || '请拖拽到文件树、SFTP 列表或已连接的终端区域' }}
       </div>
     </div>
 
@@ -209,33 +228,44 @@ const KeyVaultModal = defineAsyncComponent(() => import('@/components/KeyVaultMo
 const TunnelModal = defineAsyncComponent(() => import('@/components/TunnelModal.vue'))
 const ImportExportModal = defineAsyncComponent(() => import('@/components/ImportExportModal.vue'))
 const EditorModal = defineAsyncComponent(() => import('@/components/EditorModal.vue'))
+const LogViewerModal = defineAsyncComponent(() => import('@/components/LogViewerModal.vue'))
 const SettingsModal = defineAsyncComponent(() => import('@/components/SettingsModal.vue'))
 import { confirmDialog, promptDialog, dialogState } from '@/composables/useDialog'
 import { useRecentHosts, MAX_RECENT_DISPLAY } from '@/composables/useRecentHosts'
 import { loadSettings, groupById, settings } from '@/composables/useAppSettings'
-import type { AuthPromptEvent, FileDragDropEvent, HostItem, HostSession, LocalFolderItem, LocalWorkspace as LocalWorkspaceSession, RemoteFileRef, SftpFileItem, TerminalTab, TransferContext, TransferTask, ToastMessage, TrustedEndpoint, WorkspaceSession } from '@/types'
+import type { AuthPromptEvent, FileDragDropEvent, HostItem, HostSession, LocalFolderItem, LocalWorkspace as LocalWorkspaceSession, RemoteFileRef, SftpFileItem, SnippetItem, TerminalTab, TransferContext, TransferTask, ToastMessage, TrustedEndpoint, WorkspaceSession, ZmodemDonePayload, ZmodemOfferPayload } from '@/types'
 import { isHostSession, isLocalWorkspace } from '@/types'
 import { splitShellArgs } from '@/utils/shellArgs'
 import { LOCAL_HOME_FOLDER_ID, folderLabelFromPath, pathCompareKey, sameLocalPath } from '@/utils/localFolder'
 import { parseHostKeyError } from '@/utils/hostKey'
+import { detectDangerousCommand } from '@/utils/commandSafety'
+import { matchesShortcut } from '@/utils/shortcuts'
+import { quoteLocalPathsForShell } from '@/utils/snippetTemplate'
 import {
   getHostsApi,
   saveHostApi,
   deleteHostApi,
   reorderHostsApi,
   createSshSessionApi,
+  writeSshSessionApi,
   onSshAuthPrompt,
   onForwardStatus,
   submitSshAuthPromptApi,
   closeSshSessionApi,
   createLocalSessionApi,
+  writeLocalSessionApi,
   closeLocalSessionApi,
   onExplorerLaunch,
   takeExplorerLaunchNoticesApi,
   probeHostInfoApi,
+  sftpHomeDirApi,
   sftpUploadPathApi,
   sftpDownloadPathApi,
   sftpTransferControlApi,
+  setZmodemEnabledApi,
+  zmodemAcceptUploadApi,
+  zmodemAcceptDownloadApi,
+  zmodemCancelApi,
   onSftpProgress,
   onFileDragDrop,
   pickLocalFiles,
@@ -304,6 +334,14 @@ const sessions = ref<WorkspaceSession[]>(isTauri() ? [] : [demoSession])
 const hostSessions = computed(() => sessions.value.filter(isHostSession))
 const localWorkspace = computed(() => sessions.value.find(isLocalWorkspace) ?? null)
 const sshSessionCount = computed(() => hostSessions.value.length)
+const activeHostSession = computed<HostSession | null>(
+  () => hostSessions.value.find(s => s.id === activeSessionId.value) ?? null
+)
+const workspaceRefs = new Map<string, InstanceType<typeof SessionWorkspace>>()
+const setWorkspaceRef = (sessionId: string, el: unknown) => {
+  if (el) workspaceRefs.set(sessionId, el as InstanceType<typeof SessionWorkspace>)
+  else workspaceRefs.delete(sessionId)
+}
 const LOCAL_WORKSPACE_ID = 'local'
 
 /** 终端标签的稳定 UI 标识：重连换后端会话 id 时 xterm 实例与回显历史不丢 */
@@ -312,7 +350,6 @@ const makeTabUiId = () => `ui-tab-${Date.now()}-${Math.random().toString(36).sli
 // 传输队列
 const transfersOpen = ref(false)
 const transferTasks = ref<TransferTask[]>([])
-const sftpRefreshSignal = ref(0)
 
 /** 全部任务结束后等待时长：够看清完成状态与速度，又不至于让面板一直占着右下角 */
 const TRANSFER_AUTO_HIDE_DELAY = 5000
@@ -325,7 +362,12 @@ const quickConnectOpen = ref(false)
 const editingHost = ref<HostItem | null>(null)
 const editorOpen = ref(false)
 const editingFilePath = ref('')
+const editingInitialLine = ref<number | undefined>(undefined)
 const currentEditingSessionId = ref('')
+const logViewerOpen = ref(false)
+const logViewerFilePath = ref('')
+const logViewerSessionId = ref('')
+const logViewerHostSession = ref<HostSession | null>(null)
 const settingsOpen = ref(false)
 const settingsTab = ref<string | undefined>(undefined)
 const vaultOpen = ref(false)
@@ -395,6 +437,11 @@ watch(activeTransfersCount, (count, prev) => {
 // 用户在设置里关掉自动收起时，立刻停掉已经排队的倒计时
 watch(() => settings.transferPanelAutoHide, (enabled) => {
   if (!enabled) cancelTransferAutoHide()
+})
+
+// Zmodem 全局开关同步到 Rust 侧输出泵
+watch(() => settings.zmodemEnabled, (enabled) => {
+  void setZmodemEnabledApi(enabled !== false).catch(() => {})
 })
 
 const groupCounts = computed(() => {
@@ -510,22 +557,121 @@ const handleReorderHosts = async (ids: string[]) => {
 }
 
 // ==========================================
-// SSH 会话建立
+// SSH 会话建立、登录自动脚本与断线自动重连
 // ==========================================
 const probingHosts = new Set<string>()
+const startupTimers = new Map<string, number>()
+const reconnectTimers = new Map<string, number>()
+const RECONNECT_BACKOFF_SEC = [2, 4, 8, 16, 30]
 
-const openSession = async (host: HostItem, cols = 80, rows = 24): Promise<string | null> => {
+const clearStartupTimer = (uiId: string) => {
+  const timer = startupTimers.get(uiId)
+  if (timer !== undefined) {
+    window.clearTimeout(timer)
+    startupTimers.delete(uiId)
+  }
+}
+
+const clearReconnectTimer = (uiId: string) => {
+  const timer = reconnectTimers.get(uiId)
+  if (timer !== undefined) {
+    window.clearTimeout(timer)
+    reconnectTimers.delete(uiId)
+  }
+}
+
+/** 关键熔断条件：认证失败、密码错误、主机密钥不匹配/待确认、交互式 OTP、用户主动断开均不自动重连 */
+const shouldBlockAutoReconnect = (host: HostItem, reason: string): boolean => {
+  if (host.authType === 'keyboard') return true
+  return /auth|password|passphrase|permission denied|publickey|host key|known_hosts|mitm|fingerprint|user cancelled|认证|密码|口令|密钥|指纹|权限被拒绝|主动断开|已取消/i.test(reason)
+}
+
+const cancelAutoReconnect = (tab: TerminalTab, markCancelled = true) => {
+  clearReconnectTimer(tab.uiId)
+  tab.reconnectNextAt = undefined
+  if (markCancelled) {
+    tab.autoReconnectCancelled = true
+    tab.reconnectAttempt = 0
+  }
+}
+
+const handleCancelAutoReconnect = (session: HostSession, index: number) => {
+  const tab = session.terminalTabs[index]
+  if (!tab) return
+  cancelAutoReconnect(tab, true)
+  triggerToast(`已取消 ${tab.title} 的自动重连`, 'info')
+}
+
+/** 登录后自动执行启动脚本（高风险分组命中危险命令时弹出二次确认，绝不静默发送） */
+const scheduleStartupCommand = (host: HostItem, session: HostSession, tab: TerminalTab) => {
+  const raw = host.startupCommand?.trim()
+  if (!raw) return
+  clearStartupTimer(tab.uiId)
+  const delay = Math.min(10000, Math.max(0, host.startupDelayMs ?? 500))
+  const boundSessionId = tab.id
+  const timer = window.setTimeout(async () => {
+    startupTimers.delete(tab.uiId)
+    if (!session.terminalTabs.includes(tab) || !tab.connected || tab.id !== boundSessionId) return
+
+    const group = groupById(host.group)
+    const danger = detectDangerousCommand(raw)
+    if (danger && group.danger) {
+      const ok = await confirmDialog({
+        title: '高风险环境：确认执行登录启动脚本',
+        variant: 'danger',
+        message: `${group.label} 下的主机 ${host.name} 配置的启动脚本命中危险命令（${danger.label}），是否继续执行？`,
+        detail: `${raw}\n\n确认后将发送到终端；取消则跳过本次自动执行。`,
+        confirmText: '确认执行',
+        cancelText: '跳过'
+      })
+      if (!ok) {
+        triggerToast('已跳过高风险启动脚本', 'warning')
+        return
+      }
+      // 弹窗确认期间标签可能已关闭或断开
+      if (!session.terminalTabs.includes(tab) || !tab.connected || tab.id !== boundSessionId) return
+    }
+
+    const payload = raw.endsWith('\n') ? raw : raw + '\n'
+    if (isTauri()) {
+      try {
+        await writeSshSessionApi(boundSessionId, payload)
+      } catch (e: any) {
+        triggerToast(`执行登录启动脚本失败: ${e?.message || e}`, 'warning')
+      }
+    } else {
+      triggerToast(`[预览模式] 已触发启动脚本: ${raw.split('\n')[0]}`, 'info')
+    }
+  }, delay)
+  startupTimers.set(tab.uiId, timer)
+}
+
+interface OpenSessionResult {
+  sessionId: string | null
+  error?: string
+  /** 是否触发了不可自动重连的认证/主机密钥熔断错误 */
+  fatal?: boolean
+}
+
+const openSessionDetailed = async (
+  host: HostItem,
+  options: { cols?: number; rows?: number; silentError?: boolean; nonInteractiveHostKey?: boolean } = {}
+): Promise<OpenSessionResult> => {
+  const { cols = 80, rows = 24, silentError = false, nonInteractiveHostKey = false } = options
   const trusted: TrustedEndpoint[] = []
   for (let attempt = 0; attempt < 8; attempt++) {
     try {
       const res = await createSshSessionApi(host, cols, rows, trusted, hosts.value)
-      return res.sessionId
+      return { sessionId: res.sessionId }
     } catch (e: any) {
       const msg = String(e?.message || e)
       const challenge = parseHostKeyError(msg)
       if (!challenge) {
-        triggerToast(`SSH 连接失败: ${msg}`, 'error')
-        return null
+        if (!silentError) triggerToast(`SSH 连接失败: ${msg}`, 'error')
+        return { sessionId: null, error: msg, fatal: shouldBlockAutoReconnect(host, msg) }
+      }
+      if (nonInteractiveHostKey) {
+        return { sessionId: null, error: msg, fatal: true }
       }
       const where = challenge.host ? `${challenge.host}:${challenge.port ?? ''}` : `${host.host}:${host.port}`
       const proceed = await confirmDialog({
@@ -540,13 +686,46 @@ const openSession = async (host: HostItem, cols = 80, rows = 24): Promise<string
       })
       if (!proceed || !challenge.host || challenge.port == null) {
         triggerToast('已取消连接：未信任主机密钥', 'warning')
-        return null
+        return { sessionId: null, error: '未信任主机密钥', fatal: true }
       }
       trusted.push({ host: challenge.host, port: challenge.port })
     }
   }
   triggerToast('跳板链路的主机密钥确认次数过多，已停止', 'error')
-  return null
+  return { sessionId: null, error: '主机密钥确认次数过多', fatal: true }
+}
+
+const openSession = async (host: HostItem, cols = 80, rows = 24): Promise<string | null> => {
+  const res = await openSessionDetailed(host, { cols, rows })
+  return res.sessionId
+}
+
+/** 排程下一次指数退避自动重连 */
+const scheduleAutoReconnect = (session: HostSession, tab: TerminalTab, reason: string) => {
+  if (!settings.autoReconnect || tab.autoReconnectCancelled) return
+  if (shouldBlockAutoReconnect(session.host, reason)) return
+  if (!session.terminalTabs.includes(tab)) return
+
+  const maxAttempts = Math.min(20, Math.max(1, settings.autoReconnectMaxAttempts ?? 5))
+  const nextAttempt = (tab.reconnectAttempt ?? 0) + 1
+  if (nextAttempt > maxAttempts) {
+    tab.reconnectNextAt = undefined
+    triggerToast(`${tab.title} 自动重连已达上限（${maxAttempts} 次），请检查网络后手动重连`, 'warning')
+    return
+  }
+
+  const delaySec = RECONNECT_BACKOFF_SEC[Math.min(nextAttempt - 1, RECONNECT_BACKOFF_SEC.length - 1)]
+  tab.reconnectAttempt = nextAttempt
+  tab.reconnectNextAt = Date.now() + delaySec * 1000
+  clearReconnectTimer(tab.uiId)
+
+  const timer = window.setTimeout(() => {
+    reconnectTimers.delete(tab.uiId)
+    const idx = session.terminalTabs.indexOf(tab)
+    if (idx < 0 || tab.connected || tab.autoReconnectCancelled) return
+    void handleReconnectTerminalTab(session, idx, { isAuto: true })
+  }, delaySec * 1000)
+  reconnectTimers.set(tab.uiId, timer)
 }
 
 // 连接成功后异步采集真实指标
@@ -651,6 +830,7 @@ const handleConnectHost = async (host: HostItem, mode: 'split' | 'sftp' = 'split
     'success'
   )
   refreshHostMetrics(host, sessionId)
+  scheduleStartupCommand(host, newSession, newSession.terminalTabs[0])
 }
 
 const handleConnectSsh = (host: HostItem) => handleConnectHost(host, 'split')
@@ -675,9 +855,13 @@ const handleCloseSession = async (sessionId: string) => {
         t.id.startsWith('local-') ? closeLocalSessionApi(t.id).catch(() => {}) : Promise.resolve()
       ))
     }
-  } else if (isTauri()) {
+  } else {
+    // 先清空 SFTP 绑定，避免关闭瞬间的延迟刷新或目录同步继续命中即将移除的后端会话
+    s.sftpSessionId = ''
     s.terminalTabs.forEach(t => {
-      if (t.id.startsWith('ssh-')) closeSshSessionApi(t.id).catch(() => {})
+      clearStartupTimer(t.uiId)
+      clearReconnectTimer(t.uiId)
+      if (isTauri() && t.id.startsWith('ssh-')) closeSshSessionApi(t.id).catch(() => {})
     })
   }
 
@@ -938,11 +1122,43 @@ const handleSessionClosed = (session: HostSession, tabId: string, reason: string
   const tab = session.terminalTabs.find(t => t.id === tabId)
   // 主动关闭的标签 / 已被重连替换的旧会话：找不到就不提示，避免误报断开
   if (!tab) return
+  clearStartupTimer(tab.uiId)
   tab.connected = false
   tab.closeReason = reason
   // 重连流程本身就是先关旧会话：这时的断线事件属于预期，不弹提示
   if (tab.reconnecting) return
   triggerToast(`终端连接已断开: ${reason}`, 'warning')
+  scheduleAutoReconnect(session, tab, reason)
+}
+
+/** 从剩余终端标签里挑一个仍可用于 SFTP 的会话 ID（优先当前已连接标签，其次其他已连接标签） */
+const pickLiveSftpSessionId = (session: HostSession, excludeId?: string): string => {
+  const candidates = session.terminalTabs.filter(t => t.id !== excludeId)
+  const active = session.terminalTabs[session.activeTerminalIndex]
+  if (active && active.id !== excludeId && active.connected && !active.reconnecting) {
+    return active.id
+  }
+  const live = candidates.find(t => t.connected && !t.reconnecting)
+  if (live) return live.id
+  const idle = candidates.find(t => !t.reconnecting)
+  return idle ? idle.id : ''
+}
+
+/** 按目标 SSH 会话反查所属主机工作区并只刷新该工作区，避免全局广播惊动后台其他会话 */
+const findHostSessionBySessionId = (sessionId?: string): HostSession | undefined => {
+  if (!sessionId) return undefined
+  return sessions.value.find(
+    (s): s is HostSession =>
+      isHostSession(s)
+      && (s.sftpSessionId === sessionId || s.id === sessionId || s.terminalTabs.some(t => t.id === sessionId))
+  )
+}
+
+const bumpSessionSftpRefresh = (sessionId?: string) => {
+  const target = findHostSessionBySessionId(sessionId)
+  if (target) {
+    target.sftpRefreshSignal = (target.sftpRefreshSignal ?? 0) + 1
+  }
 }
 
 // 单会话内的终端管理
@@ -950,16 +1166,29 @@ const handleCloseSessionTerminalTab = (session: HostSession, index: number) => {
   const tab = session.terminalTabs[index]
   if (!tab) return
 
-  if (isTauri() && tab.id.startsWith('ssh-')) {
-    closeSshSessionApi(tab.id).catch(() => {})
-  }
-
+  clearStartupTimer(tab.uiId)
+  clearReconnectTimer(tab.uiId)
+  const closedId = tab.id
   session.terminalTabs.splice(index, 1)
   if (session.terminalTabs.length === 0) {
-    // 若该主机所有终端均关闭，则关闭该会话
+    // 若该主机所有终端均关闭，先清空 SFTP 绑定再关会话，防止关闭瞬间再发目录请求
+    session.sftpSessionId = ''
+    if (isTauri() && closedId.startsWith('ssh-')) {
+      closeSshSessionApi(closedId).catch(() => {})
+    }
     handleCloseSession(session.id)
-  } else if (session.activeTerminalIndex >= session.terminalTabs.length) {
+    return
+  }
+
+  if (session.activeTerminalIndex >= session.terminalTabs.length) {
     session.activeTerminalIndex = session.terminalTabs.length - 1
+  }
+  // 关闭的正是 SFTP 绑定的终端时，先迁移到剩余存活终端再关闭后端连接，避免文件树继续拿着已关闭 ID 报错
+  if (session.sftpSessionId === closedId) {
+    session.sftpSessionId = pickLiveSftpSessionId(session, closedId)
+  }
+  if (isTauri() && closedId.startsWith('ssh-')) {
+    closeSshSessionApi(closedId).catch(() => {})
   }
 }
 
@@ -972,16 +1201,21 @@ const handleAddTerminalTab = async (session: HostSession) => {
     newId = resId
   }
   const idx = session.terminalTabs.length + 1
-  session.terminalTabs.push({
+  const newTab: TerminalTab = {
     id: newId,
     uiId: makeTabUiId(),
     hostId: session.host.id,
     title: `终端 ${idx}`,
     sub: `${session.host.username}@${session.host.host}`,
     connected: true
-  })
+  }
+  session.terminalTabs.push(newTab)
   session.activeTerminalIndex = session.terminalTabs.length - 1
+  if (!session.sftpSessionId) {
+    session.sftpSessionId = newId
+  }
   triggerToast(`终端 ${idx} 已就绪`, 'success')
+  scheduleStartupCommand(session.host, session, newTab)
 }
 
 const handleDuplicateTerminalTab = (session: HostSession) => {
@@ -989,24 +1223,59 @@ const handleDuplicateTerminalTab = (session: HostSession) => {
 }
 
 /** 断线重连：只换后端会话 id，`uiId` 不变 —— 终端回显历史保留，文件区跟随切换 */
-const handleReconnectTerminalTab = async (session: HostSession, index: number) => {
+const handleReconnectTerminalTab = async (
+  session: HostSession,
+  index: number,
+  options: { isAuto?: boolean } = {}
+) => {
   const tab = session.terminalTabs[index]
   if (!tab || tab.reconnecting) return
+  const isAuto = !!options.isAuto
+
+  clearReconnectTimer(tab.uiId)
+  clearStartupTimer(tab.uiId)
+  tab.reconnectNextAt = undefined
+  if (!isAuto) {
+    // 手动触发「立即重连」重置取消标记与计数
+    tab.autoReconnectCancelled = false
+    tab.reconnectAttempt = 0
+  }
 
   const oldId = tab.id
+  const wasSftpOwner = session.sftpSessionId === oldId
   tab.reconnecting = true
+  if (wasSftpOwner) {
+    // 关闭旧会话前先把 SFTP 切到其他存活终端或置空，避免重连期间/失败后文件树继续请求已关闭的 oldId
+    session.sftpSessionId = pickLiveSftpSessionId(session, oldId)
+  }
   try {
     if (isTauri() && oldId.startsWith('ssh-')) {
       closeSshSessionApi(oldId).catch(() => {})
     }
     let newId = oldId
     if (isTauri()) {
-      const resId = await openSession(session.host)
-      if (!resId) {
-        triggerToast(`重连 ${tab.title} 失败`, 'error')
+      const res = await openSessionDetailed(session.host, {
+        silentError: isAuto,
+        nonInteractiveHostKey: isAuto
+      })
+      if (!res.sessionId) {
+        tab.closeReason = res.error || tab.closeReason || '重连失败'
+        if (isAuto) {
+          if (res.fatal) {
+            cancelAutoReconnect(tab, true)
+            triggerToast(`已停止自动重连 ${tab.title}: ${tab.closeReason}`, 'error')
+          } else {
+            // 继续退避重试
+            tab.reconnecting = false
+            scheduleAutoReconnect(session, tab, tab.closeReason)
+            return
+          }
+        } else {
+          triggerToast(`重连 ${tab.title} 失败`, 'error')
+        }
         return
       }
-      newId = resId
+      newId = res.sessionId
     }
     // 重连期间标签可能被关掉：把刚建好的会话收掉，避免泄漏一条 SSH 连接
     if (!session.terminalTabs.includes(tab)) {
@@ -1016,12 +1285,17 @@ const handleReconnectTerminalTab = async (session: HostSession, index: number) =
     tab.id = newId
     tab.connected = true
     tab.closeReason = undefined
-    // 文件工作区/传输跟着主终端会话走：重连的正是它们绑定的会话时一并切到新 id
-    if (session.sftpSessionId === oldId) {
+    tab.reconnectAttempt = 0
+    tab.reconnectNextAt = undefined
+    tab.autoReconnectCancelled = false
+    // 若重连期间无其他存活终端接管 SFTP，此时切到新会话；否则刷新关联 SFTP 目录
+    if (!session.sftpSessionId) {
       session.sftpSessionId = newId
-      sftpRefreshSignal.value++
+    } else {
+      bumpSessionSftpRefresh(newId)
     }
     triggerToast(`已重新连接终端 ${tab.title}`, 'success')
+    scheduleStartupCommand(session.host, session, tab)
   } finally {
     tab.reconnecting = false
   }
@@ -1153,11 +1427,48 @@ const handleCloseWindow = async () => {
   }
 }
 
-// 文件编辑与传输
-const handleOpenEditor = (filePath: string) => {
+// 文件编辑、大日志预览与传输
+const handleOpenEditor = (session: HostSession, filePath: string, lineNumber?: number) => {
+  const sid = session.sftpSessionId ?? session.id
+  if (!sid) {
+    triggerToast('当前会话正在重连或已断开，暂时无法打开文件', 'warning')
+    return
+  }
   editingFilePath.value = filePath
-  currentEditingSessionId.value = activeSessionId.value
+  editingInitialLine.value = lineNumber
+  currentEditingSessionId.value = sid
   editorOpen.value = true
+}
+
+const handleOpenLogViewer = (session: HostSession, filePath: string) => {
+  const sid = session.sftpSessionId ?? session.id
+  if (!sid) {
+    triggerToast('当前会话正在重连或已断开，暂时无法预览日志', 'warning')
+    return
+  }
+  logViewerFilePath.value = filePath
+  logViewerSessionId.value = sid
+  logViewerHostSession.value = session
+  logViewerOpen.value = true
+}
+
+const handleDownloadFromLogViewer = (remotePath: string) => {
+  const session = logViewerHostSession.value
+  if (!session) return
+  const name = remotePath.split('/').filter(Boolean).pop() || 'file.log'
+  const dummyFile: SftpFileItem = {
+    name,
+    isDir: false,
+    size: '-',
+    sizeBytes: 0,
+    permissions: '',
+    owner: '',
+    group: '',
+    modifiedTime: '',
+    editable: false,
+    isHidden: name.startsWith('.')
+  }
+  void handleDownloadFile(session, dummyFile, remotePath)
 }
 
 const formatBytes = (bytes: number) => {
@@ -1259,7 +1570,7 @@ const runTransfer = async (task: TransferTask, start: (taskId: string) => Promis
     task.status = 'completed'
     task.speed = '传输完成'
     triggerToast(`${task.name} 已完成`, 'success')
-    sftpRefreshSignal.value++
+    bumpSessionSftpRefresh(task.context?.sessionId)
   } catch (e: any) {
     if (String(e?.message || e).includes('TRANSFER_CANCELLED')) {
       // 取消不是失败：保留已传部分文件供续传，不刷新目录
@@ -1276,23 +1587,27 @@ const runTransfer = async (task: TransferTask, start: (taskId: string) => Promis
   }
 }
 
-const runMockTransfer = (task: TransferTask) => {
+const runMockTransfer = (task: TransferTask, sessionId?: string) => {
   const timer = setInterval(() => {
     task.progress = Math.min(100, task.progress + 25)
     task.speed = '12.4 MB/s'
     if (task.progress >= 100) {
       task.status = 'completed'
       task.speed = '传输完成'
-      sftpRefreshSignal.value++
+      bumpSessionSftpRefresh(sessionId ?? task.context?.sessionId)
       clearInterval(timer)
     }
   }, 400)
 }
 
 const handleDownloadFile = async (session: HostSession, file: SftpFileItem, remotePath: string) => {
-  const sessionId = session.sftpSessionId || session.id
+  const sessionId = session.sftpSessionId ?? session.id
+  if (!sessionId) {
+    triggerToast('当前会话正在重连或已断开，请稍后重试', 'warning')
+    return
+  }
   if (!isTauri()) {
-    runMockTransfer(createTransferTask(transferTaskName('下载', file.name, sessionId), 'download', file.size))
+    runMockTransfer(createTransferTask(transferTaskName('下载', file.name, sessionId), 'download', file.size), sessionId)
     return
   }
 
@@ -1319,9 +1634,13 @@ const handleDownloadFile = async (session: HostSession, file: SftpFileItem, remo
 // 批量下载文件或目录
 const handleDownloadFiles = async (session: HostSession, refs: RemoteFileRef[]) => {
   if (refs.length === 0) return
-  const sessionId = session.sftpSessionId || session.id
+  const sessionId = session.sftpSessionId ?? session.id
+  if (!sessionId) {
+    triggerToast('当前会话正在重连或已断开，请稍后重试', 'warning')
+    return
+  }
   if (!isTauri()) {
-    refs.forEach(r => runMockTransfer(createTransferTask(transferTaskName('下载', r.file.name, sessionId), 'download', r.file.size)))
+    refs.forEach(r => runMockTransfer(createTransferTask(transferTaskName('下载', r.file.name, sessionId), 'download', r.file.size), sessionId))
     return
   }
 
@@ -1364,9 +1683,13 @@ const enqueueUploadPaths = async (localPaths: string[], sessionId: string, remot
 }
 
 const handleUploadTrigger = async (session: HostSession, remoteDir: string) => {
-  const sessionId = session.sftpSessionId || session.id
+  const sessionId = session.sftpSessionId ?? session.id
+  if (!sessionId) {
+    triggerToast('当前会话正在重连或已断开，请稍后重试', 'warning')
+    return
+  }
   if (!isTauri()) {
-    runMockTransfer(createTransferTask(transferTaskName('上传', 'mock_package.tar.gz', sessionId), 'upload', '24.5 MB'))
+    runMockTransfer(createTransferTask(transferTaskName('上传', 'mock_package.tar.gz', sessionId), 'upload', '24.5 MB'), sessionId)
     return
   }
 
@@ -1376,45 +1699,90 @@ const handleUploadTrigger = async (session: HostSession, remoteDir: string) => {
 }
 
 // ==========================================
-// OS 级拖拽上传（Tauri webview 拖放事件）
+// OS 级拖拽上传（Tauri webview 拖放事件：支持 SFTP 面板 / SSH 终端 / 本地终端）
 // ==========================================
 const dragActive = ref(false)
-const dragTargetDir = ref<string | null>(null)
+const dragTargetHint = ref<string | null>(null)
 const dragCursor = reactive({ x: 0, y: 0 })
 let dragUnlisten: (() => void) | null = null
 let lastDragOverAt = 0
 
+interface ResolvedDropTarget {
+  kind: 'sftp' | 'terminal' | 'local-terminal' | null
+  dir: string | null
+  sessionId: string
+  hint: string | null
+}
+
 /** 用 elementFromPoint 命中最内层带 data-drop-target 的元素（遮罩必须 pointer-events-none） */
-const resolveDropTarget = (x: number, y: number): { dir: string | null; sessionId: string } => {
+const resolveDropTarget = (x: number, y: number): ResolvedDropTarget => {
   const el = document.elementFromPoint(x, y) as HTMLElement | null
   const target = el && typeof el.closest === 'function'
-    ? (el.closest('[data-drop-target="sftp"]') as HTMLElement | null)
+    ? (el.closest('[data-drop-target="sftp"], [data-drop-target="terminal"], [data-drop-target="local-terminal"]') as HTMLElement | null)
     : null
-  if (!target) return { dir: null, sessionId: '' }
-  // 家目录尚未解析完时路径为空，不能当成根目录 `/` 接收拖放
-  const rawDir = target.getAttribute('data-remote-path') || ''
-  return {
-    dir: rawDir.startsWith('/') ? rawDir : null,
-    sessionId: target.getAttribute('data-session-id') || ''
+  if (!target) return { kind: null, dir: null, sessionId: '', hint: null }
+
+  const kind = target.getAttribute('data-drop-target') as ResolvedDropTarget['kind']
+  const sessionId = target.getAttribute('data-session-id') || ''
+  if (!sessionId) return { kind: null, dir: null, sessionId: '', hint: null }
+
+  if (kind === 'local-terminal') {
+    return { kind, dir: null, sessionId, hint: '释放以插入本地路径到命令行' }
   }
+
+  const rawDir = target.getAttribute('data-remote-path') || ''
+  if (kind === 'sftp') {
+    const dir = rawDir.startsWith('/') ? rawDir : null
+    return { kind, dir, sessionId, hint: dir ? `释放以上传到 ${dir}` : null }
+  }
+
+  if (kind === 'terminal') {
+    const dir = rawDir.startsWith('/') || rawDir === '~' ? rawDir : '~'
+    return { kind, dir, sessionId, hint: `释放以上传到终端目录 ${dir}` }
+  }
+
+  return { kind: null, dir: null, sessionId: '', hint: null }
 }
 
 const handleFileDragEvent = (e: FileDragDropEvent) => {
   if (e.type === 'leave') {
     dragActive.value = false
-    dragTargetDir.value = null
+    dragTargetHint.value = null
     return
   }
 
   if (e.type === 'drop') {
     dragActive.value = false
-    const { dir, sessionId } = resolveDropTarget(e.x, e.y)
-    dragTargetDir.value = null
-    if (!dir || !sessionId) {
-      triggerToast('请拖拽到左侧文件树或 SFTP 列表区域', 'warning')
+    const target = resolveDropTarget(e.x, e.y)
+    dragTargetHint.value = null
+    if (!target.kind || !target.sessionId) {
+      triggerToast('请拖拽到文件树、SFTP 列表或已连接的终端区域', 'warning')
       return
     }
-    void enqueueUploadPaths(e.paths, sessionId, dir)
+    if (target.kind === 'local-terminal') {
+      const quoted = quoteLocalPathsForShell(e.paths)
+      if (!quoted) return
+      void writeLocalSessionApi(target.sessionId, quoted).catch((err: any) => {
+        triggerToast(`插入本地路径失败: ${err?.message || err}`, 'error')
+      })
+      return
+    }
+    if (!target.dir) {
+      triggerToast('目标目录尚未就绪，请稍后再试', 'warning')
+      return
+    }
+    void (async () => {
+      let uploadDir = target.dir!
+      if (uploadDir === '~') {
+        try {
+          uploadDir = await sftpHomeDirApi(target.sessionId)
+        } catch (err: any) {
+          triggerToast(`解析远端家目录失败: ${err?.message || err}`, 'error')
+          return
+        }
+      }
+      await enqueueUploadPaths(e.paths, target.sessionId, uploadDir)
+    })()
     return
   }
 
@@ -1423,7 +1791,7 @@ const handleFileDragEvent = (e: FileDragDropEvent) => {
   dragActive.value = true
 
   if (e.type === 'enter') {
-    dragTargetDir.value = resolveDropTarget(e.x, e.y).dir
+    dragTargetHint.value = resolveDropTarget(e.x, e.y).hint
     return
   }
 
@@ -1431,7 +1799,100 @@ const handleFileDragEvent = (e: FileDragDropEvent) => {
   const now = Date.now()
   if (now - lastDragOverAt < 50) return
   lastDragOverAt = now
-  dragTargetDir.value = resolveDropTarget(e.x, e.y).dir
+  dragTargetHint.value = resolveDropTarget(e.x, e.y).hint
+}
+
+// ==========================================
+// Zmodem (rz / sz) 传输握手与队列联动
+// ==========================================
+const zmodemTaskMap = new Map<string, { sessionId: string; unlisten: () => void }>()
+
+const handleZmodemOffer = async (session: HostSession, payload: ZmodemOfferPayload) => {
+  const { sessionId, direction } = payload
+  const hostLabel = session.host.name || session.title || session.host.host
+
+  if (direction === 'upload') {
+    const paths = await pickLocalFiles()
+    if (paths.length === 0) {
+      await zmodemCancelApi(sessionId).catch(() => {})
+      triggerToast('已取消 Zmodem 上传', 'info')
+      return
+    }
+    const label = paths.length === 1
+      ? (paths[0].split(/[/\\]/).filter(Boolean).pop() || '文件')
+      : `${paths.length} 个文件`
+    const task = createTransferTask(`Zmodem 上传: ${hostLabel} / ${label}`, 'upload', '传输中...')
+    const unlisten = await onSftpProgress(task.id, (p) => {
+      const current = transferTasks.value.find(t => t.id === p.taskId) ?? task
+      current.progress = p.progress
+      current.speed = p.speed
+      current.size = `${formatBytes(p.transferred)} / ${formatBytes(p.total)}`
+    })
+    zmodemTaskMap.set(task.id, { sessionId, unlisten })
+    try {
+      await zmodemAcceptUploadApi(sessionId, paths, task.id)
+    } catch (e: any) {
+      unlisten()
+      zmodemTaskMap.delete(task.id)
+      task.status = 'failed'
+      task.speed = `失败: ${e?.message || e}`
+      triggerToast(`启动 Zmodem 上传失败: ${e?.message || e}`, 'error')
+    }
+    return
+  }
+
+  const targetDir = await pickDirectory()
+  if (!targetDir) {
+    await zmodemCancelApi(sessionId).catch(() => {})
+    triggerToast('已取消 Zmodem 下载', 'info')
+    return
+  }
+  const task = createTransferTask(`Zmodem 下载: ${hostLabel} → ${targetDir}`, 'download', '等待文件...')
+  const unlisten = await onSftpProgress(task.id, (p) => {
+    const current = transferTasks.value.find(t => t.id === p.taskId) ?? task
+    current.progress = p.progress
+    current.speed = p.speed
+    current.size = `${formatBytes(p.transferred)} / ${formatBytes(p.total)}`
+  })
+  zmodemTaskMap.set(task.id, { sessionId, unlisten })
+  try {
+    await zmodemAcceptDownloadApi(sessionId, targetDir, task.id)
+  } catch (e: any) {
+    unlisten()
+    zmodemTaskMap.delete(task.id)
+    task.status = 'failed'
+    task.speed = `失败: ${e?.message || e}`
+    triggerToast(`启动 Zmodem 下载失败: ${e?.message || e}`, 'error')
+  }
+}
+
+const handleZmodemDone = (payload: ZmodemDonePayload) => {
+  const entry = zmodemTaskMap.get(payload.taskId)
+  if (entry) {
+    entry.unlisten()
+    zmodemTaskMap.delete(payload.taskId)
+  }
+  const task = transferTasks.value.find(t => t.id === payload.taskId)
+  if (task) {
+    if (payload.ok) {
+      task.progress = 100
+      task.status = 'completed'
+      task.speed = '传输完成'
+    } else if (payload.cancelled) {
+      task.status = 'cancelled'
+      task.speed = '已取消'
+    } else {
+      task.status = 'failed'
+      task.speed = payload.message || 'Zmodem 传输失败'
+    }
+  }
+  if (payload.ok) {
+    triggerToast(payload.message, 'success')
+  } else if (payload.cancelled) {
+    triggerToast(payload.message || 'Zmodem 传输已取消', 'info')
+  } else {
+    triggerToast(payload.message || 'Zmodem 传输失败', 'error')
+  }
 }
 
 const handleRemoveTask = (taskId: string) => {
@@ -1459,6 +1920,17 @@ const handleResumeTask = async (task: TransferTask) => {
 }
 
 const handleCancelTask = async (task: TransferTask) => {
+  const zmodemEntry = zmodemTaskMap.get(task.id)
+  if (zmodemEntry) {
+    try {
+      await zmodemCancelApi(zmodemEntry.sessionId)
+      task.status = 'cancelled'
+      task.speed = '已取消'
+    } catch (e: any) {
+      triggerToast(`取消 Zmodem 失败: ${e?.message || e}`, 'error')
+    }
+    return
+  }
   try {
     await sftpTransferControlApi(task.id, 'cancel')
     task.status = 'cancelled'
@@ -1474,6 +1946,11 @@ const handleRetryTask = async (task: TransferTask) => {
   if (!ctx) {
     triggerToast('该任务缺少重试信息，请重新发起传输', 'warning')
     return
+  }
+  // 原会话若已迁移/重连，优先用该主机工作区当前存活的 SFTP 会话
+  const owner = findHostSessionBySessionId(ctx.sessionId)
+  if (owner?.sftpSessionId) {
+    ctx.sessionId = owner.sftpSessionId
   }
   await runTransfer(task, (taskId) => ctx.upload
     ? sftpUploadPathApi(ctx.sessionId, ctx.localPath, ctx.remotePath, taskId, true)
@@ -1496,6 +1973,17 @@ const handlePaletteAction = (act: string) => {
   if (act === 'open-local-terminal') showLocalFolderList()
 }
 
+const handleRunPaletteSnippet = (snippet: SnippetItem) => {
+  const active = activeHostSession.value
+  if (!active) {
+    triggerToast('请先切换到一台已连接的 SSH 主机会话', 'warning')
+    return
+  }
+  const refInst = workspaceRefs.get(active.id)
+  if (!refInst) return
+  refInst.runSnippet(snippet)
+}
+
 /** 打开设置中心；`tab` 可直接定位到某个分区（侧边栏入口用） */
 const openSettings = (tab?: string) => {
   settingsTab.value = tab
@@ -1512,30 +2000,30 @@ const isTerminalOrEditorTarget = (target: EventTarget | null): boolean => {
 const setupGlobalKeybindings = () => {
   window.addEventListener('keydown', (e) => {
     if (dialogState.open) return
-    if (document.querySelector('[data-snail-editor]')) return
-    const mod = e.ctrlKey || e.metaKey
-    if (!mod) return
-    const key = e.key.toLowerCase()
+    if (document.querySelector('[data-snail-editor], [data-snail-modal]')) return
     if (isTerminalOrEditorTarget(e.target)) return
 
-    if (key === 'k') {
+    if (matchesShortcut(e, 'commandPalette', settings.shortcuts)) {
       e.preventDefault()
       paletteOpen.value = true
+      return
     }
-    if (key === 'n' && !e.shiftKey) {
-      e.preventDefault()
-      openNewHostModal()
-    }
-    if (key === 'n' && e.shiftKey) {
+    if (matchesShortcut(e, 'quickConnect', settings.shortcuts)) {
       e.preventDefault()
       openQuickConnect()
+      return
     }
-    if (key === 't') {
+    if (matchesShortcut(e, 'newHost', settings.shortcuts)) {
+      e.preventDefault()
+      openNewHostModal()
+      return
+    }
+    if (matchesShortcut(e, 'toggleTransfers', settings.shortcuts)) {
       e.preventDefault()
       toggleTransfers()
+      return
     }
-    // Ctrl+, 是设置中心的通用约定（VS Code / 浏览器 / 各编辑器一致）
-    if (e.key === ',') {
+    if (matchesShortcut(e, 'openSettings', settings.shortcuts)) {
       e.preventDefault()
       openSettings()
     }
@@ -1608,6 +2096,9 @@ const flushExplorerLaunches = async () => {
 onMounted(async () => {
   // 设置要先于主机列表加载：分组颜色/名称参与首屏渲染，晚到会闪一下默认值
   await loadSettings()
+  if (isTauri()) {
+    void setZmodemEnabledApi(settings.zmodemEnabled !== false).catch(() => {})
+  }
   await loadHosts()
   setupGlobalKeybindings()
   if (isTauri()) {
@@ -1625,6 +2116,12 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   cancelTransferAutoHide()
+  for (const timer of startupTimers.values()) window.clearTimeout(timer)
+  startupTimers.clear()
+  for (const timer of reconnectTimers.values()) window.clearTimeout(timer)
+  reconnectTimers.clear()
+  for (const entry of zmodemTaskMap.values()) entry.unlisten()
+  zmodemTaskMap.clear()
   dragUnlisten?.()
   authUnlisten?.()
   forwardUnlisten?.()

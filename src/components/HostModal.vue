@@ -3,6 +3,7 @@
        关闭统一走右上角 ✕、底部「取消」或 Esc。（设置中心字段少，点遮罩可关，两处行为不同是有意的） -->
   <div
     v-if="open"
+    data-snail-modal="host"
     class="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4 transition-opacity"
   >
     <div
@@ -169,6 +170,41 @@
             class="w-full bg-surface-card border border-surface-border rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 transition-colors font-mono"
           />
         </div>
+
+        <!-- 登录后自动执行脚本（可折叠，保持常规设置清爽） -->
+        <details class="rounded-lg border border-surface-border bg-surface-card/40 px-3 py-2" :open="!!form.startupCommand">
+          <summary class="text-xs font-medium text-slate-300 cursor-pointer select-none flex items-center justify-between">
+            <span>连接后自动执行脚本（可选）</span>
+            <span v-if="form.startupCommand?.trim()" class="text-[10px] font-mono text-emerald-400">已配置</span>
+          </summary>
+          <div class="mt-3 space-y-2.5">
+            <div class="space-y-1">
+              <label class="text-[11px] text-slate-400">启动命令（支持多行，连接成功后按行发送）</label>
+              <textarea
+                v-model="form.startupCommand"
+                rows="3"
+                spellcheck="false"
+                placeholder="例如：&#10;cd /srv/app&#10;tmux attach || tmux new -s main"
+                class="w-full bg-surface-card border border-surface-border rounded-lg px-3 py-2 text-xs text-white focus:outline-none focus:border-brand-500 transition-colors font-mono"
+              ></textarea>
+            </div>
+            <div class="flex items-center gap-3">
+              <label class="text-[11px] text-slate-400 shrink-0">发送延迟 (ms)</label>
+              <input
+                v-model.number="form.startupDelayMs"
+                type="number"
+                min="0"
+                max="10000"
+                step="100"
+                class="w-28 bg-surface-card border border-surface-border rounded-lg px-2.5 py-1.5 text-xs text-white focus:outline-none focus:border-brand-500 font-mono"
+              />
+              <span class="text-[10px] text-slate-500">默认 500ms（范围 0 ~ 10000）</span>
+            </div>
+            <p class="text-[10px] text-slate-500 leading-relaxed">
+              用于 <span class="font-mono">cd</span>、<span class="font-mono">tmux attach</span>、<span class="font-mono">sudo -i</span> 等环境初始化；请勿在此填写明文密码。高风险分组命中危险命令时会弹出二次确认。
+            </p>
+          </div>
+        </details>
         </div>
 
         <div v-show="tab === 'jump'" class="space-y-4">
@@ -297,6 +333,8 @@ const blankForm = (id = '') => ({
   jumpHostIds: [] as string[],
   proxy: emptyProxy(),
   forwards: [] as PortForward[],
+  startupCommand: '',
+  startupDelayMs: 500,
 })
 
 /** 当前选中的分组不在设置里时，下拉里要额外提供一个原值选项 */
@@ -345,6 +383,8 @@ const fillForm = (host?: HostItem | null, id = '') => {
     jumpHostIds: [...(host?.jumpHostIds || [])],
     proxy: { ...emptyProxy(), ...(host?.proxy || {}) },
     forwards: (host?.forwards || []).map(item => ({ ...item })),
+    startupCommand: host?.startupCommand || '',
+    startupDelayMs: typeof host?.startupDelayMs === 'number' ? host.startupDelayMs : 500,
   }
 }
 
@@ -447,9 +487,15 @@ const handleSubmit = () => {
         updatedAt: props.hostData.updatedAt
       }
     : {}
+  const trimmedStartup = form.value.startupCommand?.trim() || ''
+  const clampedDelay = Number.isFinite(Number(form.value.startupDelayMs))
+    ? Math.min(10000, Math.max(0, Math.round(Number(form.value.startupDelayMs))))
+    : 500
   const item: HostItem = {
     ...form.value,
     proxy: form.value.proxy.kind && form.value.proxy.host ? form.value.proxy : null,
+    startupCommand: trimmedStartup || undefined,
+    startupDelayMs: trimmedStartup ? clampedDelay : undefined,
     ...metrics,
     tags
   }

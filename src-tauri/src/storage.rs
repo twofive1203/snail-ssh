@@ -57,6 +57,12 @@ pub struct HostItem {
     pub proxy: Option<ProxyConfig>,
     #[serde(default)]
     pub forwards: Vec<PortForward>,
+    /// 登录后自动执行的初始化命令（多行）
+    #[serde(default, rename = "startupCommand")]
+    pub startup_command: Option<String>,
+    /// 登录后延迟多少毫秒发送启动脚本（默认 500）
+    #[serde(default, rename = "startupDelayMs")]
+    pub startup_delay_ms: Option<u32>,
 }
 
 /// hosts.json 的磁盘结构。只有结构不兼容地变化时才升版本；新增可选字段靠
@@ -677,6 +683,8 @@ mod tests {
             jump_host_ids: Vec::new(),
             proxy: None,
             forwards: Vec::new(),
+            startup_command: None,
+            startup_delay_ms: None,
         };
         // 无凭证时不应报错，且探测指标保留
         let stored = strip_secrets(&host);
@@ -716,6 +724,8 @@ mod tests {
             jump_host_ids: Vec::new(),
             proxy: None,
             forwards: Vec::new(),
+            startup_command: None,
+            startup_delay_ms: None,
         }
     }
 

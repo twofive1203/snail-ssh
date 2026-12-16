@@ -1,5 +1,6 @@
 import { reactive, ref, watch } from 'vue'
-import type { AppSettings, BookmarkItem, HostGroupItem, RecentHostRecord, SnippetItem, TerminalSettings } from '@/types'
+import type { AppSettings, BookmarkItem, HostGroupItem, RecentHostRecord, ShortcutActionId, SnippetItem, TerminalSettings } from '@/types'
+import { DEFAULT_SHORTCUTS } from '@/utils/shortcuts'
 import { getSettingsApi, isTauri, saveSettingsApi } from '@/api/tauri'
 import { localFoldersFromSettings, settingsMigratedLocalCwd } from '@/utils/localFolder'
 
@@ -214,6 +215,11 @@ export const defaultSettings = (): AppSettings => ({
   selectToCopy: true,
   pasteOnRightClick: true,
   transferPanelAutoHide: true,
+  autoReconnect: false,
+  autoReconnectMaxAttempts: 5,
+  commandBlocksEnabled: true,
+  zmodemEnabled: true,
+  shortcuts: {},
   recentHosts: [],
   localFolders: [],
   localShell: { program: '', args: '', cwd: '' }
@@ -259,7 +265,13 @@ export const normalizeSettings = (raw: any): AppSettings => {
           .map((s: any, i: number) => ({
             id: typeof s.id === 'string' && s.id ? s.id : `snip-${i}-${Date.now()}`,
             label: s.label.trim(),
-            cmd: s.cmd
+            cmd: s.cmd,
+            category: typeof s.category === 'string' && s.category.trim() ? s.category.trim() : undefined,
+            description: typeof s.description === 'string' && s.description.trim() ? s.description.trim() : undefined,
+            groupIds: Array.isArray(s.groupIds)
+              ? s.groupIds.filter((gid: unknown): gid is string => typeof gid === 'string' && gid.trim().length > 0)
+              : undefined,
+            pinned: typeof s.pinned === 'boolean' ? s.pinned : true
           }))
       : base.snippets,
     bookmarks: Array.isArray(raw.bookmarks)
@@ -287,6 +299,13 @@ export const normalizeSettings = (raw: any): AppSettings => {
     selectToCopy: typeof raw.selectToCopy === 'boolean' ? raw.selectToCopy : legacySelectToCopy(),
     pasteOnRightClick: typeof raw.pasteOnRightClick === 'boolean' ? raw.pasteOnRightClick : base.pasteOnRightClick,
     transferPanelAutoHide: typeof raw.transferPanelAutoHide === 'boolean' ? raw.transferPanelAutoHide : base.transferPanelAutoHide,
+    autoReconnect: typeof raw.autoReconnect === 'boolean' ? raw.autoReconnect : base.autoReconnect,
+    autoReconnectMaxAttempts: Number.isFinite(Number(raw.autoReconnectMaxAttempts))
+      ? Math.min(20, Math.max(1, Math.round(Number(raw.autoReconnectMaxAttempts))))
+      : base.autoReconnectMaxAttempts,
+    commandBlocksEnabled: typeof raw.commandBlocksEnabled === 'boolean' ? raw.commandBlocksEnabled : base.commandBlocksEnabled,
+    zmodemEnabled: typeof raw.zmodemEnabled === 'boolean' ? raw.zmodemEnabled : base.zmodemEnabled,
+    shortcuts: normalizeShortcuts(raw.shortcuts),
     recentHosts: Array.isArray(raw.recentHosts)
       ? raw.recentHosts
           .filter(isRecentHostRecord)
@@ -304,6 +323,18 @@ export const normalizeSettings = (raw: any): AppSettings => {
     localFolders: localFoldersFromSettings(raw),
     localShell: normalizeLocalShell(raw.localShell)
   }
+}
+
+const normalizeShortcuts = (raw: any): Partial<Record<ShortcutActionId, string>> => {
+  if (!raw || typeof raw !== 'object') return {}
+  const result: Partial<Record<ShortcutActionId, string>> = {}
+  for (const key of Object.keys(DEFAULT_SHORTCUTS) as ShortcutActionId[]) {
+    const val = raw[key]
+    if (typeof val === 'string' && val.trim() && val.trim() !== DEFAULT_SHORTCUTS[key]) {
+      result[key] = val.trim()
+    }
+  }
+  return result
 }
 
 const normalizeLocalShell = (raw: any): AppSettings['localShell'] => {
@@ -335,6 +366,11 @@ const applySettings = (next: AppSettings) => {
   settings.selectToCopy = next.selectToCopy
   settings.pasteOnRightClick = next.pasteOnRightClick
   settings.transferPanelAutoHide = next.transferPanelAutoHide
+  settings.autoReconnect = next.autoReconnect
+  settings.autoReconnectMaxAttempts = next.autoReconnectMaxAttempts
+  settings.commandBlocksEnabled = next.commandBlocksEnabled
+  settings.zmodemEnabled = next.zmodemEnabled
+  settings.shortcuts = next.shortcuts
   settings.recentHosts = next.recentHosts
   settings.localFolders = next.localFolders
   settings.localShell = next.localShell

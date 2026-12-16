@@ -106,6 +106,18 @@
         </button>
 
         <button
+          v-if="settings.commandBlocksEnabled !== false"
+          @click="toggleBlocksOutline"
+          :disabled="!currentTab"
+          class="flex items-center gap-1 px-1.5 py-1 rounded transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+          :class="blocksOutlineOpen ? 'text-cyan-300 bg-cyan-500/15' : 'text-surface-subtle hover:text-white hover:bg-surface-elevated'"
+          title="命令输出大纲 / 折叠查看（Ctrl+Shift+↑/↓ 跳转命令）"
+        >
+          <ListOrdered class="w-3.5 h-3.5" />
+          <span v-if="currentCommandBlocks.length > 0" class="text-[10px] font-mono">{{ currentCommandBlocks.length }}</span>
+        </button>
+
+        <button
           @click="toggleSearch"
           :disabled="!currentTab"
           class="p-1.5 rounded hover:bg-surface-elevated text-surface-subtle hover:text-white transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
@@ -155,32 +167,123 @@
       @close="highlightMenu.open = false"
     />
 
-    <!-- 常用指令代码片段栏。只在有片段可点的 SSH 会话里出现：
-         本地终端没有远端命令可发，空栏只会白占 32px 并重复下方状态栏的信息。 -->
+    <!-- 常用指令代码片段栏（仅显示已钉选且匹配当前主机分组的片段；右侧提供「片段库」抽屉入口） -->
     <div
-      v-if="transport !== 'local' && settings.snippets.length > 0"
-      class="h-8 bg-surface-card/40 border-b border-surface-border/60 px-3 flex items-center gap-2 overflow-x-auto no-scrollbar text-xs shrink-0 select-none"
+      v-if="transport !== 'local' && visibleSnippets.length > 0"
+      class="h-8 bg-surface-card/40 border-b border-surface-border/60 px-3 flex items-center gap-2 text-xs shrink-0 select-none relative"
     >
       <span class="text-[10px] font-mono text-slate-500 uppercase flex items-center gap-1 shrink-0">
         <Zap class="w-3 h-3 text-amber-400" />
         <span>常用指令:</span>
       </span>
+      <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar flex-1 min-w-0">
+        <button
+          v-for="s in pinnedSnippets"
+          :key="s.id"
+          @click="runSnippet(s)"
+          :disabled="!currentTab"
+          class="px-2 py-0.5 rounded bg-surface-card hover:bg-surface-elevated text-[11px] font-mono text-slate-300 hover:text-brand-300 border border-surface-border transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1"
+          :title="s.description ? `${s.description}\n${s.cmd.trim()}` : s.cmd.trim()"
+        >
+          <span>{{ s.label }}</span>
+          <span v-if="hasSnippetParams(s.cmd)" class="text-[9px] text-amber-400/90" v-text="'{}'"></span>
+        </button>
+        <span v-if="pinnedSnippets.length === 0" class="text-[10px] text-slate-500 italic">暂无钉选片段，可从右侧片段库搜索执行</span>
+      </div>
       <button
-        v-for="s in settings.snippets"
-        :key="s.id"
-        @click="sendSnippetCommand(s.cmd)"
+        @click.stop="toggleSnippetDrawer"
         :disabled="!currentTab"
-        class="px-2 py-0.5 rounded bg-surface-card hover:bg-surface-elevated text-[11px] font-mono text-slate-300 hover:text-brand-300 border border-surface-border transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
-        :title="s.cmd.trim()"
+        class="px-2 py-0.5 rounded text-[11px] border transition-colors shrink-0 flex items-center gap-1 disabled:opacity-40"
+        :class="snippetDrawerOpen
+          ? 'bg-brand-500/20 text-brand-300 border-brand-500/50'
+          : 'bg-surface-card hover:bg-surface-elevated text-slate-300 border-surface-border hover:text-white'"
+        title="展开分类可搜索片段库"
       >
-        {{ s.label }}
+        <Library class="w-3 h-3" />
+        <span>片段库</span>
+        <span class="text-[10px] font-mono text-slate-500">({{ visibleSnippets.length }})</span>
       </button>
+
+      <!-- 分类可搜索片段库浮层 -->
+      <div
+        v-if="snippetDrawerOpen"
+        class="absolute right-3 top-full mt-1 w-96 max-w-[calc(100%-24px)] bg-surface-sidebar/98 backdrop-blur-xl border border-surface-border rounded-xl shadow-2xl z-40 overflow-hidden"
+        @click.stop
+      >
+        <div class="p-2.5 border-b border-surface-border/70 space-y-2">
+          <div class="flex items-center gap-2 bg-surface-card border border-surface-border rounded-lg px-2 py-1">
+            <Search class="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            <input
+              ref="snippetSearchInputRef"
+              v-model="snippetDrawerQuery"
+              type="text"
+              placeholder="搜索片段名称、分类或命令..."
+              class="flex-1 bg-transparent text-xs text-white placeholder:text-slate-500 focus:outline-none font-mono"
+              @keydown.esc.stop="snippetDrawerOpen = false"
+            />
+            <button
+              v-if="snippetDrawerQuery"
+              @click="snippetDrawerQuery = ''"
+              class="text-slate-500 hover:text-white"
+            >
+              <X class="w-3 h-3" />
+            </button>
+          </div>
+          <div class="flex flex-wrap gap-1">
+            <button
+              v-for="cat in snippetDrawerCategories"
+              :key="cat"
+              @click="snippetDrawerCategory = cat"
+              class="px-2 py-0.5 rounded-full text-[10px] border transition-colors"
+              :class="snippetDrawerCategory === cat
+                ? 'bg-brand-500/15 text-emerald-300 border-brand-500/40'
+                : 'bg-surface-card text-slate-400 border-surface-border hover:text-slate-200'"
+            >
+              {{ cat === '__all__' ? '全部' : cat }}
+            </button>
+          </div>
+        </div>
+        <div class="max-h-72 overflow-y-auto custom-scrollbar p-1.5 space-y-1">
+          <button
+            v-for="s in filteredDrawerSnippets"
+            :key="s.id"
+            @click="runSnippet(s); snippetDrawerOpen = false"
+            class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-surface-elevated transition-colors space-y-0.5"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-slate-200 truncate flex items-center gap-1.5">
+                <span>{{ s.label }}</span>
+                <span v-if="hasSnippetParams(s.cmd)" class="text-[9px] font-mono px-1 py-0.2 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30">含参数</span>
+              </span>
+              <span class="text-[10px] text-slate-500 shrink-0">{{ snippetCategoryOf(s) }}</span>
+            </div>
+            <p v-if="s.description" class="text-[10px] text-slate-400 truncate">{{ s.description }}</p>
+            <p class="text-[10px] font-mono text-emerald-400/80 truncate">{{ s.cmd.trim() }}</p>
+          </button>
+          <div v-if="filteredDrawerSnippets.length === 0" class="py-6 text-center text-[11px] text-slate-500">
+            没有匹配的命令片段
+          </div>
+        </div>
+      </div>
     </div>
 
+    <!-- 主内容区：左侧 xterm.js 容器 + 右侧可选「命令输出大纲 / 折叠抽屉」 -->
+    <div class="flex-1 flex min-h-0 overflow-hidden bg-[#0c0e14]">
     <!-- 真实 xterm.js 容器：每个标签页一个独立实例，切换不丢回显 -->
     <div
-      class="flex-1 w-full h-full relative overflow-hidden bg-[#0c0e14] p-2"
+      ref="terminalStageRef"
+      :data-drop-target="terminalDropTarget || undefined"
+      :data-remote-path="terminalDropTarget === 'terminal' ? effectiveUploadDir : undefined"
+      :data-session-id="terminalDropSessionId || undefined"
+      class="flex-1 min-w-0 h-full relative overflow-hidden bg-[#0c0e14] p-2"
     >
+      <!-- 字号缩放半透明胶囊提示（1.2s 自动消失） -->
+      <div
+        v-if="fontZoomToast"
+        class="absolute top-3 right-4 z-40 pointer-events-none px-2.5 py-1 rounded-full bg-surface-sidebar/90 backdrop-blur border border-brand-500/40 text-xs font-mono text-emerald-300 shadow-lg"
+      >
+        {{ fontZoomToast }}
+      </div>
       <!-- 终端内搜索条 (Ctrl+F)：贴在容器右上角，不抢占终端焦点 -->
       <div
         v-if="searchOpen"
@@ -254,10 +357,17 @@
         v-if="disconnectedTab"
         class="absolute top-2 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 pl-2.5 pr-1.5 py-1.5 rounded-lg bg-surface-sidebar/95 backdrop-blur-xl border border-rose-500/40 shadow-2xl"
       >
-        <RefreshCw class="w-4 h-4 text-rose-400 shrink-0" />
+        <RefreshCw class="w-4 h-4 text-rose-400 shrink-0" :class="disconnectedTab.reconnecting ? 'animate-spin' : ''" />
         <div class="min-w-0">
-          <p class="text-xs text-slate-200 font-medium leading-tight">{{ transport === 'local' ? '终端已退出' : '连接已断开' }}</p>
-          <p class="text-[10px] font-mono text-slate-500 truncate max-w-[240px] leading-tight">
+          <p class="text-xs text-slate-200 font-medium leading-tight">
+            <template v-if="autoReconnectCountdown !== null && transport !== 'local'">
+              连接已断开 · 将在 {{ autoReconnectCountdown }}s 后自动重连（第 {{ disconnectedTab.reconnectAttempt || 1 }}/{{ settings.autoReconnectMaxAttempts || 5 }} 次）
+            </template>
+            <template v-else>
+              {{ transport === 'local' ? '终端已退出' : '连接已断开' }}
+            </template>
+          </p>
+          <p class="text-[10px] font-mono text-slate-500 truncate max-w-[300px] leading-tight">
             {{ disconnectedTab.closeReason || (transport === 'local' ? '本地进程已结束' : '远端会话已结束') }}
           </p>
         </div>
@@ -267,7 +377,15 @@
           class="px-2 py-1 rounded text-[11px] font-medium bg-brand-500/15 text-emerald-300 border border-brand-500/40 hover:bg-brand-500/25 transition-colors disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
           :title="transport === 'local' ? '保留当前回显，重新打开本地终端' : '保留当前回显，重新建立 SSH 会话'"
         >
-          {{ disconnectedTab.reconnecting ? (transport === 'local' ? '正在打开...' : '重连中...') : (transport === 'local' ? '重新打开' : '重新连接') }}
+          {{ disconnectedTab.reconnecting ? (transport === 'local' ? '正在打开...' : '重连中...') : (autoReconnectCountdown !== null ? '立即重连' : (transport === 'local' ? '重新打开' : '重新连接')) }}
+        </button>
+        <button
+          v-if="autoReconnectCountdown !== null && transport !== 'local'"
+          @click="$emit('cancel-auto-reconnect', activeTabIndex)"
+          class="px-2 py-1 rounded text-[11px] text-slate-300 hover:text-white bg-surface-card hover:bg-surface-elevated border border-surface-border transition-colors shrink-0"
+          title="取消自动重连"
+        >
+          取消
         </button>
         <button
           @click="$emit('close-tab', activeTabIndex)"
@@ -297,6 +415,120 @@
         @contextmenu.prevent="onTerminalContextMenu($event)"
       ></div>
 
+    </div>
+
+    <!-- 命令输出大纲 / 折叠抽屉（绕开 xterm.js 无法原位隐藏中间行的限制） -->
+    <aside
+      v-if="blocksOutlineOpen && settings.commandBlocksEnabled !== false"
+      class="w-80 shrink-0 border-l border-surface-border bg-surface-sidebar/95 flex flex-col overflow-hidden select-none"
+    >
+      <div class="h-9 px-3 border-b border-surface-border flex items-center justify-between text-xs shrink-0">
+        <div class="flex items-center gap-1.5 text-slate-200 font-medium">
+          <ListOrdered class="w-3.5 h-3.5 text-cyan-400" />
+          <span>命令块大纲</span>
+          <span class="text-[10px] font-mono text-slate-500">({{ currentCommandBlocks.length }})</span>
+        </div>
+        <div class="flex items-center gap-0.5">
+          <button
+            @click="jumpCommandBlock(-1)"
+            class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white transition-colors"
+            title="跳到上一条命令 (Ctrl+Shift+↑)"
+          >
+            <ChevronUp class="w-3.5 h-3.5" />
+          </button>
+          <button
+            @click="jumpCommandBlock(1)"
+            class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white transition-colors"
+            title="跳到下一条命令 (Ctrl+Shift+↓)"
+          >
+            <ChevronDown class="w-3.5 h-3.5" />
+          </button>
+          <button
+            @click="toggleBlocksOutline"
+            class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white transition-colors"
+            title="收起大纲"
+          >
+            <X class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div class="flex-1 overflow-y-auto custom-scrollbar p-2 space-y-1.5">
+        <div
+          v-if="currentCommandBlocks.length === 0"
+          class="py-10 px-3 text-center text-[11px] text-slate-500 leading-relaxed"
+        >
+          执行命令后将自动记录命令块；支持状态标记、耗时统计、一键复制完整输出与折叠查看。
+        </div>
+
+        <div
+          v-for="blk in reversedCommandBlocks"
+          :key="blk.id"
+          class="rounded-lg border border-surface-border/80 bg-surface-card/60 overflow-hidden"
+        >
+          <div class="px-2.5 py-1.5 flex items-start justify-between gap-1.5">
+            <button
+              type="button"
+              @click="scrollToCommandBlock(blk.id)"
+              class="flex-1 min-w-0 text-left space-y-0.5 group"
+              title="点击跳回终端对应行"
+            >
+              <div class="flex items-center gap-1.5 min-w-0">
+                <span
+                  class="w-2 h-2 rounded-full shrink-0"
+                  :class="blk.exitCode === 0
+                    ? 'bg-emerald-400'
+                    : typeof blk.exitCode === 'number' && blk.exitCode !== 0
+                      ? 'bg-rose-400'
+                      : 'bg-sky-400'"
+                ></span>
+                <span class="text-[11px] font-mono text-slate-200 group-hover:text-brand-300 truncate">{{ blk.command }}</span>
+              </div>
+              <div class="flex items-center gap-2 text-[10px] font-mono text-slate-500 pl-3.5">
+                <span v-if="typeof blk.exitCode === 'number'" :class="blk.exitCode === 0 ? 'text-emerald-400/90' : 'text-rose-400'">
+                  exit {{ blk.exitCode }}
+                </span>
+                <span v-else>{{ blk.source === 'osc133' ? 'OSC133' : '启发式' }}</span>
+                <span v-if="blk.durationMs !== undefined">{{ formatDurationMs(blk.durationMs) }}</span>
+                <span class="ml-auto">L{{ blk.line + 1 }}</span>
+              </div>
+            </button>
+            <div class="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                @click="copyBlockCommand(blk.command)"
+                class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white transition-colors"
+                title="复制命令"
+              >
+                <Terminal class="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                @click="copyBlockOutput(blk.id)"
+                class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-emerald-300 transition-colors"
+                title="复制完整输出"
+              >
+                <Copy class="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                @click="toggleExpandBlock(blk.id)"
+                class="p-1 rounded hover:bg-surface-elevated text-slate-400 hover:text-white transition-colors"
+                :title="expandedBlockIds.has(blk.id) ? '折叠输出' : '展开查看输出'"
+              >
+                <ChevronUp v-if="expandedBlockIds.has(blk.id)" class="w-3 h-3" />
+                <ChevronDown v-else class="w-3 h-3" />
+              </button>
+            </div>
+          </div>
+
+          <pre
+            v-if="expandedBlockIds.has(blk.id)"
+            class="px-2.5 py-2 border-t border-surface-border/60 bg-[#0a0d14] text-[10px] font-mono text-slate-300 whitespace-pre-wrap break-all max-h-48 overflow-y-auto custom-scrollbar select-text"
+          >{{ expandedBlockOutputs[blk.id] || '（无输出或已被缓冲淘汰）' }}</pre>
+        </div>
+      </div>
+    </aside>
     </div>
 
     <!-- 历史补全固定占一行：候选显隐只换内容，不再改变终端高度、也不再 fit / 通知远端改窗口 -->
@@ -422,6 +654,15 @@
       @close="highlightSettingsOpen = false"
       @toast="emitToast"
     />
+
+    <!-- 参数化命令片段填参弹窗 -->
+    <SnippetParamModal
+      :open="snippetParamModalOpen"
+      :snippet="activeParamSnippet"
+      @close="snippetParamModalOpen = false"
+      @send="handleSnippetParamSend"
+      @fill-compose="handleSnippetParamFillCompose"
+    />
   </section>
 </template>
 
@@ -437,18 +678,22 @@ import {
   CopyPlus, Globe, User, Terminal, PenLine, RefreshCw, XCircle, ChevronsRight,
   Search, ChevronUp, ChevronDown, CaseSensitive, WholeWord, Regex,
   Copy, ClipboardPaste, TextSelect, Highlighter, FolderOpen, CircleDot, CircleStop,
-  SlidersHorizontal
+  SlidersHorizontal, Library, ListOrdered
 } from 'lucide-vue-next'
 import ContextMenu from '@/components/ContextMenu.vue'
 import CommandSuggestBar from '@/components/CommandSuggestBar.vue'
+import SnippetParamModal from '@/components/SnippetParamModal.vue'
 const HighlightSettingsModal = defineAsyncComponent(() => import('@/components/HighlightSettingsModal.vue'))
 import { dialogState, confirmDialog } from '@/composables/useDialog'
 import { useTerminalHighlight, type TerminalHighlight } from '@/composables/useTerminalHighlight'
+import { useCommandBlocks, formatDurationMs, type CommandBlockController, type CommandBlockSnapshot } from '@/composables/useCommandBlocks'
 import { compileHighlightRules, highlightSettings } from '@/composables/useHighlightSettings'
 import { settings, currentTerminalTheme, groupById, groupColorOf } from '@/composables/useAppSettings'
 import { detectDangerousCommand } from '@/utils/commandSafety'
+import { matchesShortcut } from '@/utils/shortcuts'
+import { hasSnippetParams, isSnippetVisibleForGroup, snippetCategoryOf } from '@/utils/snippetTemplate'
 import { LOCAL_HOME_FOLDER_ID } from '@/utils/localFolder'
-import type { CommandHistoryEntry, ContextMenuItem, TerminalTab } from '@/types'
+import type { CommandHistoryEntry, ContextMenuItem, SnippetItem, TerminalTab, ZmodemDonePayload, ZmodemOfferPayload } from '@/types'
 import {
   writeSshSessionApi,
   resizeSshSessionApi,
@@ -462,6 +707,8 @@ import {
   setMockTerminalCwd,
   onSshStdout,
   onSshClosed,
+  onSshZmodemOffer,
+  onSshZmodemDone,
   getCommandHistoryApi,
   pushCommandHistoryApi,
   importCommandHistoryApi,
@@ -486,13 +733,19 @@ const props = withDefaults(
     groupId?: string
     /** ssh 走原来的远端通道；local 走本机 PTY */
     transport?: 'ssh' | 'local'
+    /** 关联的 SFTP 会话 id，用于终端内拖入文件上传 */
+    sftpSessionId?: string
+    /** 当终端未上报 cwd 时的回退上传目录 */
+    fallbackDir?: string
   }>(),
   {
     sidebarCollapsed: false,
     active: false,
     hostKey: '',
     groupId: '',
-    transport: 'ssh'
+    transport: 'ssh',
+    sftpSessionId: '',
+    fallbackDir: '~'
   }
 )
 
@@ -504,6 +757,7 @@ const emit = defineEmits<{
   (e: 'toggle-sidebar'): void
   (e: 'duplicate-tab', index: number): void
   (e: 'reconnect-tab', index: number): void
+  (e: 'cancel-auto-reconnect', index: number): void
   (e: 'rename-tab', index: number): void
   (e: 'copy-tab-info', index: number, kind: 'ip' | 'login' | 'ssh-command'): void
   (e: 'open-tab-sftp', index: number): void
@@ -512,6 +766,8 @@ const emit = defineEmits<{
   (e: 'session-closed', tabId: string, reason: string): void
   (e: 'terminal-cwd-change', tabId: string, cwd: string): void
   (e: 'terminal-enter', tabId: string): void
+  (e: 'zmodem-offer', payload: ZmodemOfferPayload): void
+  (e: 'zmodem-done', payload: ZmodemDonePayload): void
   (e: 'show-folder-list'): void
   (e: 'toast', msg: string, type: 'info' | 'success' | 'warning' | 'error'): void
 }>()
@@ -521,6 +777,7 @@ interface TerminalSession {
   fit: FitAddon
   search: SearchAddon
   highlight: TerminalHighlight
+  blocks: CommandBlockController
   container: HTMLDivElement
   inputBuffer: string
   /** 本地维护的当前输入行（仅用于命令历史/联想，绝不参与回显） */
@@ -535,8 +792,37 @@ interface TerminalSession {
   uiId: string
 }
 
+const terminalStageRef = ref<HTMLDivElement | null>(null)
 const containerMap = new Map<string, HTMLDivElement>()
 const sessions = new Map<string, TerminalSession>()
+const fontZoomToast = ref('')
+let fontZoomToastTimer: number | null = null
+let terminalFitRaf: number | null = null
+
+const adjustTerminalFontSize = (deltaOrReset: number | 'reset') => {
+  const current = settings.terminal.fontSize
+  const next = deltaOrReset === 'reset'
+    ? 14
+    : Math.min(28, Math.max(9, current + deltaOrReset))
+  if (next !== current) {
+    settings.terminal.fontSize = next
+  }
+  fontZoomToast.value = `字号 ${next}px`
+  if (fontZoomToastTimer !== null) window.clearTimeout(fontZoomToastTimer)
+  fontZoomToastTimer = window.setTimeout(() => {
+    fontZoomToastTimer = null
+    fontZoomToast.value = ''
+  }, 1200)
+}
+
+const handleTerminalWheel = (e: WheelEvent) => {
+  if (!(e.ctrlKey || e.metaKey)) return
+  // 拦截浏览器/WebView 默认页面缩放
+  e.preventDefault()
+  e.stopPropagation()
+  if (e.deltaY === 0) return
+  adjustTerminalFontSize(e.deltaY < 0 ? 1 : -1)
+}
 /**
  * 容器按稳定的 `tab.uiId` 索引：重连只换后端会话 id，xterm 挂载的 DOM 不变，
  * 新旧会话可以复用同一个终端实例（历史回显不会丢）。
@@ -559,11 +845,197 @@ const currentTabId = computed(() => props.tabs[props.activeTabIndex]?.id ?? '')
 const currentTab = computed(() => props.tabs[props.activeTabIndex])
 const currentSession = computed(() => sessions.get(currentTabId.value))
 
+/** 终端拖放目标判定：SSH 断开时不激活，本地终端仅插入路径 */
+const effectiveUploadDir = computed(() => {
+  const cwd = currentTab.value?.cwd?.trim()
+  if (cwd && cwd.startsWith('/')) return cwd
+  const fb = props.fallbackDir?.trim()
+  if (fb && (fb.startsWith('/') || fb === '~')) return fb
+  return '~'
+})
+
+const terminalDropTarget = computed<'terminal' | 'local-terminal' | ''>(() => {
+  const tab = currentTab.value
+  if (!tab || !tab.connected) return ''
+  if (props.transport === 'local') return 'local-terminal'
+  return props.sftpSessionId ? 'terminal' : ''
+})
+
+const terminalDropSessionId = computed(() => {
+  if (terminalDropTarget.value === 'local-terminal') return currentTabId.value
+  if (terminalDropTarget.value === 'terminal') return props.sftpSessionId || ''
+  return ''
+})
+
+// ==========================================
+// 参数化命令片段 & 片段库浮层
+// ==========================================
+const snippetDrawerOpen = ref(false)
+const snippetDrawerQuery = ref('')
+const snippetDrawerCategory = ref('__all__')
+const snippetSearchInputRef = ref<HTMLInputElement | null>(null)
+const snippetParamModalOpen = ref(false)
+const activeParamSnippet = ref<SnippetItem | null>(null)
+
+const visibleSnippets = computed(() =>
+  settings.snippets.filter(s => isSnippetVisibleForGroup(s, props.groupId))
+)
+const pinnedSnippets = computed(() =>
+  visibleSnippets.value.filter(s => s.pinned !== false)
+)
+const snippetDrawerCategories = computed(() => {
+  const cats = new Set<string>()
+  for (const s of visibleSnippets.value) cats.add(snippetCategoryOf(s))
+  return ['__all__', ...Array.from(cats)]
+})
+const filteredDrawerSnippets = computed(() => {
+  const q = snippetDrawerQuery.value.trim().toLowerCase()
+  return visibleSnippets.value.filter(s => {
+    if (snippetDrawerCategory.value !== '__all__' && snippetCategoryOf(s) !== snippetDrawerCategory.value) {
+      return false
+    }
+    if (!q) return true
+    return (
+      s.label.toLowerCase().includes(q) ||
+      s.cmd.toLowerCase().includes(q) ||
+      snippetCategoryOf(s).toLowerCase().includes(q) ||
+      (s.description || '').toLowerCase().includes(q)
+    )
+  })
+})
+
+const toggleSnippetDrawer = () => {
+  snippetDrawerOpen.value = !snippetDrawerOpen.value
+  if (snippetDrawerOpen.value) {
+    snippetDrawerQuery.value = ''
+    snippetDrawerCategory.value = '__all__'
+    nextTick(() => snippetSearchInputRef.value?.focus())
+  }
+}
+
+const closeSnippetDrawerOnClick = () => {
+  if (snippetDrawerOpen.value) snippetDrawerOpen.value = false
+}
+
+// ==========================================
+// 命令块大纲 / 折叠查看
+// ==========================================
+const blocksOutlineOpen = ref(false)
+const blocksVersion = ref(0)
+const expandedBlockIds = ref<Set<number>>(new Set())
+const expandedBlockOutputs = ref<Record<number, string>>({})
+
+const currentCommandBlocks = computed<CommandBlockSnapshot[]>(() => {
+  void blocksVersion.value
+  return currentSession.value?.blocks.getSnapshots() ?? []
+})
+
+const reversedCommandBlocks = computed(() => [...currentCommandBlocks.value].reverse())
+
+const toggleBlocksOutline = () => {
+  blocksOutlineOpen.value = !blocksOutlineOpen.value
+  nextTick(() => fitActive())
+}
+
+const toggleExpandBlock = (blockId: number) => {
+  const next = new Set(expandedBlockIds.value)
+  if (next.has(blockId)) {
+    next.delete(blockId)
+  } else {
+    next.add(blockId)
+    const out = currentSession.value?.blocks.extractOutput(blockId) ?? ''
+    expandedBlockOutputs.value = { ...expandedBlockOutputs.value, [blockId]: out }
+  }
+  expandedBlockIds.value = next
+}
+
+const scrollToCommandBlock = (blockId: number) => {
+  currentSession.value?.blocks.scrollToBlock(blockId)
+}
+
+const jumpCommandBlock = (direction: -1 | 1) => {
+  const session = currentSession.value
+  if (!session) return
+  if (settings.commandBlocksEnabled === false) {
+    emitToast('请先在设置中心启用命令块交互', 'info')
+    return
+  }
+  const hit = session.blocks.jumpRelative(direction)
+  if (!hit) emitToast('当前终端还没有记录到命令块', 'info')
+}
+
+const copyBlockCommand = async (cmd: string) => {
+  try {
+    await navigator.clipboard.writeText(cmd)
+    emitToast('已复制命令', 'success')
+  } catch {
+    emitToast('复制命令失败', 'warning')
+  }
+}
+
+const copyBlockOutput = async (blockId: number) => {
+  const session = currentSession.value
+  if (!session) return
+  const out = session.blocks.extractOutput(blockId)
+  if (!out.trim()) {
+    emitToast('该命令没有可复制的输出内容', 'info')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(out)
+    emitToast('已复制该条命令完整输出', 'success')
+  } catch {
+    emitToast('复制输出失败', 'warning')
+  }
+}
+
+const copyLatestBlockOutput = async (tabId: string) => {
+  const session = sessions.get(tabId)
+  if (!session) return
+  const latest = session.blocks.extractLatestOutput()
+  if (!latest || !latest.output.trim()) {
+    emitToast('没有可复制的最近命令输出', 'info')
+    return
+  }
+  try {
+    await navigator.clipboard.writeText(latest.output)
+    emitToast(`已复制命令「${latest.command}」的输出`, 'success')
+  } catch {
+    emitToast('复制输出失败', 'warning')
+  }
+}
+
 /** 该标签是否是当前断线、需要展示重连入口的标签 */
 const disconnectedTab = computed(() => {
   const tab = currentTab.value
   return tab && !tab.connected ? tab : null
 })
+
+/** 断线自动重连倒计时（秒）：只在存在 reconnectNextAt 时驱动 1s 定时器 */
+const countdownNow = ref(Date.now())
+let countdownTimer: number | null = null
+const autoReconnectCountdown = computed<number | null>(() => {
+  const nextAt = disconnectedTab.value?.reconnectNextAt
+  if (!nextAt || disconnectedTab.value?.reconnecting) return null
+  return Math.max(0, Math.ceil((nextAt - countdownNow.value) / 1000))
+})
+
+watch(
+  () => disconnectedTab.value?.reconnectNextAt,
+  (nextAt) => {
+    if (countdownTimer !== null) {
+      window.clearInterval(countdownTimer)
+      countdownTimer = null
+    }
+    if (nextAt) {
+      countdownNow.value = Date.now()
+      countdownTimer = window.setInterval(() => {
+        countdownNow.value = Date.now()
+      }, 500)
+    }
+  },
+  { immediate: true }
+)
 
 // ==========================================
 // 命令历史 / 联想补全
@@ -769,7 +1241,10 @@ const handleLineBufferInput = (tab: TerminalTab, session: TerminalSession, rawDa
       const cmd = session.lineBuffer
       session.lineBuffer = ''
       dirty = true
-      if (cmd.trim()) void recordCommand(tab, cmd)
+      if (cmd.trim()) {
+        void recordCommand(tab, cmd)
+        session.blocks.onHeuristicEnter(cmd)
+      }
       continue
     }
     if (ch === '\x7f' || ch === '\b') {
@@ -918,6 +1393,7 @@ const sendCommandDraft = async () => {
 
   // 多行草稿按原样发送（含换行），最后补一个回车确保末行执行
   const payload = text.endsWith('\n') ? text : text + '\n'
+  currentSession.value?.blocks.onHeuristicEnter(text.trim().split(/\r?\n/)[0] || text.trim())
   writeToSession(tab.id, payload)
   void recordCommand(tab, text.trim())
   commandDraft.value = ''
@@ -1051,6 +1527,10 @@ const createSession = (tab: TerminalTab, container: HTMLDivElement): TerminalSes
       rules: compileHighlightRules(highlightSettings),
       onToast: (msg, type) => emit('toast', msg, type ?? 'info')
     }),
+    blocks: useCommandBlocks(term, {
+      enabled: settings.commandBlocksEnabled !== false,
+      onChange: () => { blocksVersion.value += 1 }
+    }),
     container, inputBuffer: '', lineBuffer: '', unlisten: [], writeFailed: false, rightClickSelection: '',
     sawLastLogin: false,
     uiId: tab.uiId
@@ -1131,6 +1611,12 @@ const createSession = (tab: TerminalTab, container: HTMLDivElement): TerminalSes
     return true
   })
 
+  // 监听 OSC 133 (FinalTerm / VS Code / WezTerm 命令块语义提示符序列)
+  term.parser.registerOscHandler(133, (data) => {
+    session.blocks.handleOsc133(data)
+    return true
+  })
+
   // 绑定用户输入
   term.onData((data) => {
     // 断开的会话已经没人收数据了，不再把按键往里塞（重连后 tab.connected 会重新置 true）
@@ -1142,28 +1628,49 @@ const createSession = (tab: TerminalTab, container: HTMLDivElement): TerminalSes
     writeToSession(tab.id, data)
   })
 
-  // 接管终端内快捷键：剪贴板与查找（返回 false 阻止 xterm 继续处理）
+  // 接管终端内快捷键：剪贴板、查找与字号缩放（返回 false 阻止 xterm 继续处理）
   term.attachCustomKeyEventHandler((e) => {
     if (e.type !== 'keydown') return true
-    const mod = e.ctrlKey || e.metaKey
     const key = e.key
 
-    // 复制：Ctrl+Shift+C / Ctrl+Insert
-    if (mod && ((e.shiftKey && key.toLowerCase() === 'c') || key === 'Insert')) {
+    // 复制：默认 Ctrl+Shift+C / Ctrl+Insert（支持自定义）
+    if (matchesShortcut(e, 'terminalCopy', settings.shortcuts)) {
       e.preventDefault()
       copySelection(tab.id)
       return false
     }
-    // 粘贴：Ctrl+Shift+V / Shift+Insert
-    if ((mod && e.shiftKey && key.toLowerCase() === 'v') || (e.shiftKey && key === 'Insert')) {
+    // 粘贴：默认 Ctrl+Shift+V / Shift+Insert（支持自定义）
+    if (matchesShortcut(e, 'terminalPaste', settings.shortcuts)) {
       e.preventDefault()
       pasteToTerminal(tab.id)
       return false
     }
-    // 终端内查找：Ctrl+F
-    if (mod && !e.shiftKey && key.toLowerCase() === 'f') {
+    // 终端内查找：默认 Ctrl+F（支持自定义）
+    if (matchesShortcut(e, 'terminalFind', settings.shortcuts)) {
       e.preventDefault()
       if (tab.id === currentTabId.value) openSearch()
+      return false
+    }
+    // 终端字号缩放：默认 Ctrl+= / Ctrl+- / Ctrl+0（支持自定义）
+    if (matchesShortcut(e, 'fontZoomIn', settings.shortcuts)) {
+      e.preventDefault()
+      adjustTerminalFontSize(1)
+      return false
+    }
+    if (matchesShortcut(e, 'fontZoomOut', settings.shortcuts)) {
+      e.preventDefault()
+      adjustTerminalFontSize(-1)
+      return false
+    }
+    if (matchesShortcut(e, 'fontZoomReset', settings.shortcuts)) {
+      e.preventDefault()
+      adjustTerminalFontSize('reset')
+      return false
+    }
+    // 命令块上下跳转：Ctrl+Shift+↑ / Ctrl+Shift+↓
+    if ((e.ctrlKey || e.metaKey) && e.shiftKey && (key === 'ArrowUp' || key === 'ArrowDown')) {
+      e.preventDefault()
+      jumpCommandBlock(key === 'ArrowUp' ? -1 : 1)
       return false
     }
 
@@ -1278,6 +1785,7 @@ const bindLocalSessionEvents = async (tab: TerminalTab, session: TerminalSession
   const unlistenStdout = await onLocalStdout(boundId, (chunk) => {
     if (live) {
       session.term.write(chunk)
+      session.blocks.onOutput()
       return
     }
     pendingChunks.push(chunk)
@@ -1324,6 +1832,7 @@ const bindSessionEvents = async (tab: TerminalTab, session: TerminalSession) => 
       if (LAST_LOGIN_RE.test(chunk)) session.sawLastLogin = true
       if (live) {
         session.term.write(chunk)
+        session.blocks.onOutput()
         return
       }
       pendingChunks.push(chunk)
@@ -1333,7 +1842,13 @@ const bindSessionEvents = async (tab: TerminalTab, session: TerminalSession) => 
       setTabLogPath(boundId, null)
       emit('session-closed', boundId, reason)
     })
-    session.unlisten.push(unlistenStdout, unlistenClosed)
+    const unlistenZmodemOffer = await onSshZmodemOffer(boundId, (payload) => {
+      emit('zmodem-offer', payload)
+    })
+    const unlistenZmodemDone = await onSshZmodemDone(boundId, (payload) => {
+      emit('zmodem-done', payload)
+    })
+    session.unlisten.push(unlistenStdout, unlistenClosed, unlistenZmodemOffer, unlistenZmodemDone)
 
     let banner = ''
     try {
@@ -1400,6 +1915,7 @@ const syncSessions = async () => {
   for (const [tabId, session] of sessions) {
     if (props.tabs.some(t => t.id === tabId)) continue
     session.unlisten.forEach(fn => fn())
+    session.blocks.dispose()
     session.highlight.dispose()
     session.term.dispose()
     sessions.delete(tabId)
@@ -1682,6 +2198,7 @@ const onTerminalContextMenu = (event: MouseEvent) => {
 
 const termMenuItems = computed<ContextMenuItem[]>(() => [
   { key: 'copy', label: '复制', icon: Copy, hint: 'Ctrl+Shift+C', disabled: !termMenu.value.hasSelection },
+  { key: 'copy-last-output', label: '复制最近命令输出', icon: ListOrdered, disabled: settings.commandBlocksEnabled === false },
   { key: 'paste', label: '粘贴', icon: ClipboardPaste, hint: settings.pasteOnRightClick ? '右键' : 'Ctrl+Shift+V' },
   { key: 'select-all', label: '全选', icon: TextSelect },
   { divider: true },
@@ -1708,6 +2225,7 @@ const handleTermMenuSelect = (item: ContextMenuItem) => {
         .catch((e: any) => emitToast(`复制失败: ${e?.message || e}`, 'error'))
       break
     }
+    case 'copy-last-output': void copyLatestBlockOutput(tabId); break
     case 'paste': pasteToTerminal(tabId); break
     case 'select-all': selectAllInTerminal(tabId); break
     case 'toggle-highlight': toggleHighlight(); break
@@ -1825,12 +2343,28 @@ const handleTabMenuSelect = (item: ContextMenuItem) => {
   }
 }
 
-const sendSnippetCommand = (cmd: string) => {
+const sendSnippetCommand = async (cmd: string) => {
   const session = currentSession.value
   const tab = currentTab.value
   if (!session || !tab) return
   if (rejectIfDisconnected(tab)) return
+
+  // 高风险分组命中危险命令时，片段与 Compose Bar 走同一套二次确认护栏
+  const danger = isLocalTransport.value ? null : detectDangerousCommand(cmd)
+  if (danger && currentGroup.value.danger) {
+    const ok = await confirmDialog({
+      title: '高风险环境：确认发送命令片段',
+      variant: 'danger',
+      message: `${currentGroup.value.label} 下即将执行危险命令（${danger.label}）`,
+      detail: `主机：${tab.sub || tab.title}\n\n${danger.snippet}\n\n确认后将直接发送到远端终端，无法撤销。`,
+      confirmText: '确认发送',
+      cancelText: '取消'
+    })
+    if (!ok) return
+  }
+
   if (isTauri()) {
+    if (cmd.includes('\n')) session.blocks.onHeuristicEnter(cmd.trim().split(/\r?\n/)[0] || cmd.trim())
     writeTransport(tab.id, cmd).catch((err: any) => {
       session.term.write(`\r\n\x1b[31m[写入失败] ${err?.message || err}\x1b[0m\r\n`)
     })
@@ -1838,6 +2372,37 @@ const sendSnippetCommand = (cmd: string) => {
     session.term.write(cmd)
     handleMockTerminalInput(tab, session, '\r')
   }
+}
+
+const runSnippet = (snippet: SnippetItem) => {
+  const tab = currentTab.value
+  if (!tab) return
+  if (rejectIfDisconnected(tab)) return
+  if (hasSnippetParams(snippet.cmd)) {
+    activeParamSnippet.value = snippet
+    snippetParamModalOpen.value = true
+    return
+  }
+  void sendSnippetCommand(snippet.cmd)
+}
+
+const handleSnippetParamSend = async (rendered: string) => {
+  snippetParamModalOpen.value = false
+  const payload = rendered.endsWith('\n') ? rendered : rendered + '\n'
+  await sendSnippetCommand(payload)
+}
+
+const handleSnippetParamFillCompose = (rendered: string) => {
+  snippetParamModalOpen.value = false
+  settings.commandBarEnabled = true
+  commandBarOpen.value = true
+  commandDraft.value = rendered.replace(/\r?\n$/, '')
+  historyIndex.value = -1
+  refreshCommandHistory()
+  nextTick(() => {
+    autoGrowDraft()
+    commandInputRef.value?.focus()
+  })
 }
 
 const parseOsc7Path = (data: string): string | null => {
@@ -1870,12 +2435,14 @@ const getCurrentCwd = async (): Promise<string> => {
   const tab = currentTab.value
   if (!tab) return '/'
   if (props.transport === 'local') return tab.cwd || ''
+  // 断开或重连中的会话不再探测远端目录，避免撞上已关闭会话
+  if (!tab.connected || tab.reconnecting) return tab.cwd || ''
   if (isTauri()) {
     try {
       const remoteCwd = await getSshSessionCwdApi(tab.id)
       if (remoteCwd) {
         tab.cwd = remoteCwd
-        emit('terminal-cwd-change', tab.id, remoteCwd)
+        // 主动拉取由调用方按返回值同步文件树，不再重复 emit('terminal-cwd-change') 造成双重跳转
         return remoteCwd
       }
     } catch (e) {
@@ -1942,18 +2509,36 @@ const handleMockTerminalInput = (tab: TerminalTab, session: TerminalSession, dat
 
 const handleWindowResize = () => fitActive()
 
-/** 全局 Ctrl+F / Ctrl+Enter：仅在当前活动工作区生效，终端聚焦时交给 xterm 自定义处理器 */
+/** 全局终端工作区快捷键：仅在当前活动工作区生效，弹窗/编辑器打开时不拦截 */
 const handleGlobalKeydown = (e: KeyboardEvent) => {
   if (!props.active || dialogState.open) return
-  // 在线编辑器打开时，Ctrl+F / Ctrl+Tab 属于编辑器，不要切到终端查找或换标签
-  if (document.querySelector('[data-snail-editor]')) return
-  const mod = e.ctrlKey || e.metaKey
-  if (!mod) return
+  // 在线编辑器或设置/主机弹窗打开时，不拦截键盘缩放、查找与切标签
+  if (document.querySelector('[data-snail-editor], [data-snail-modal]')) return
   const el = e.target as HTMLElement | null
   const inTerminal = !!(el && typeof el.closest === 'function' && el.closest('.xterm'))
+  const inEditable = !!(el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable))
 
-  // Ctrl+Enter：唤出 / 收起命令输入框（终端聚焦时也要生效，否则写完命令还得找鼠标）
-  if (e.key === 'Enter' && !e.shiftKey) {
+  // 字号缩放（终端非聚焦但处于当前工作区时也支持；输入框内不抢）
+  if (!inEditable) {
+    if (matchesShortcut(e, 'fontZoomIn', settings.shortcuts)) {
+      e.preventDefault()
+      adjustTerminalFontSize(1)
+      return
+    }
+    if (matchesShortcut(e, 'fontZoomOut', settings.shortcuts)) {
+      e.preventDefault()
+      adjustTerminalFontSize(-1)
+      return
+    }
+    if (matchesShortcut(e, 'fontZoomReset', settings.shortcuts)) {
+      e.preventDefault()
+      adjustTerminalFontSize('reset')
+      return
+    }
+  }
+
+  // 唤出 / 收起命令输入框（默认 Ctrl+Enter；终端聚焦时也要生效）
+  if (matchesShortcut(e, 'toggleComposeBar', settings.shortcuts)) {
     if (!currentTab.value) return
     // 焦点已在输入框内时不要抢：那里 Enter 是“发送”，由 onCommandBarKeydown 处理
     if ((e.target as HTMLElement | null)?.tagName === 'TEXTAREA') return
@@ -1963,17 +2548,24 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
     return
   }
 
-  // Ctrl+Tab / Ctrl+Shift+Tab 切换终端标签（终端内用户的肌肉记忆）
-  if (e.key === 'Tab' && props.tabs.length > 1) {
-    e.preventDefault()
-    const total = props.tabs.length
-    const next = (props.activeTabIndex + (e.shiftKey ? -1 : 1) + total) % total
-    emit('switch-tab', next)
-    return
+  // 切换终端标签（默认 Ctrl+Tab / Ctrl+Shift+Tab，支持自定义）
+  if (props.tabs.length > 1) {
+    if (matchesShortcut(e, 'prevTab', settings.shortcuts)) {
+      e.preventDefault()
+      const total = props.tabs.length
+      emit('switch-tab', (props.activeTabIndex - 1 + total) % total)
+      return
+    }
+    if (matchesShortcut(e, 'nextTab', settings.shortcuts)) {
+      e.preventDefault()
+      const total = props.tabs.length
+      emit('switch-tab', (props.activeTabIndex + 1) % total)
+      return
+    }
   }
 
-  // Ctrl+1..9 直达第 N 个终端标签
-  if (!e.shiftKey && /^[1-9]$/.test(e.key)) {
+  // Ctrl+1..9 固定直达第 N 个终端标签
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && /^[1-9]$/.test(e.key)) {
     const index = Number(e.key) - 1
     if (index < props.tabs.length) {
       e.preventDefault()
@@ -1982,11 +2574,12 @@ const handleGlobalKeydown = (e: KeyboardEvent) => {
     }
   }
 
-  if (e.shiftKey || e.key.toLowerCase() !== 'f') return
   if (inTerminal) return
-  if (!currentSession.value) return
-  e.preventDefault()
-  openSearch()
+  if (matchesShortcut(e, 'terminalFind', settings.shortcuts)) {
+    if (!currentSession.value) return
+    e.preventDefault()
+    openSearch()
+  }
 }
 
 // 标签页增删 -> 创建/销毁终端实例
@@ -2011,6 +2604,16 @@ watch(() => highlightSettings.enabled, (enabled) => {
   for (const session of sessions.values()) session.highlight.setEnabled(enabled)
 })
 
+// 命令块开关：立即同步到所有终端，关闭时顺便收起大纲抽屉
+watch(() => settings.commandBlocksEnabled, (enabled) => {
+  const on = enabled !== false
+  for (const session of sessions.values()) session.blocks.setEnabled(on)
+  if (!on && blocksOutlineOpen.value) {
+    blocksOutlineOpen.value = false
+    nextTick(() => fitActive())
+  }
+})
+
 /**
  * 工作区可见性 -> 停扫/恢复扫描。
  * 切回是安全的：useTerminalHighlight 只暂停排帧，扫描水位线 lastScannedAbsoluteLine 不被改动，
@@ -2021,7 +2624,7 @@ watch(() => props.active, (active) => {
   for (const session of sessions.values()) session.highlight.setActive(active)
 })
 
-// 终端外观设置：改动即时应用到所有已打开实例，无需重开会话
+// 终端外观设置：改动即时应用到所有已打开实例，并用 rAF 合并 fit 防止连续滚轮缩放造成远端 resize 抖动
 watch(
   () => settings.terminal,
   (term) => {
@@ -2033,11 +2636,17 @@ watch(
       session.term.options.cursorStyle = term.cursorStyle
       session.term.options.cursorBlink = term.cursorBlink
       session.term.options.theme = theme
-      session.fit.fit()
     }
-    termSize.value = currentSession.value
-      ? { cols: currentSession.value.term.cols, rows: currentSession.value.term.rows }
-      : termSize.value
+    if (terminalFitRaf !== null) cancelAnimationFrame(terminalFitRaf)
+    terminalFitRaf = requestAnimationFrame(() => {
+      terminalFitRaf = null
+      for (const session of sessions.values()) {
+        if (session.container.offsetParent) session.fit.fit()
+      }
+      termSize.value = currentSession.value
+        ? { cols: currentSession.value.term.cols, rows: currentSession.value.term.rows }
+        : termSize.value
+    })
   },
   { deep: true }
 )
@@ -2071,6 +2680,8 @@ watch(
 onMounted(async () => {
   window.addEventListener('resize', handleWindowResize)
   window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('click', closeSnippetDrawerOnClick)
+  terminalStageRef.value?.addEventListener('wheel', handleTerminalWheel, { passive: false })
   await syncSessions()
 })
 
@@ -2079,10 +2690,25 @@ onBeforeUnmount(() => {
     window.clearTimeout(highlightApplyTimer)
     highlightApplyTimer = null
   }
+  if (fontZoomToastTimer !== null) {
+    window.clearTimeout(fontZoomToastTimer)
+    fontZoomToastTimer = null
+  }
+  if (terminalFitRaf !== null) {
+    cancelAnimationFrame(terminalFitRaf)
+    terminalFitRaf = null
+  }
+  if (countdownTimer !== null) {
+    window.clearInterval(countdownTimer)
+    countdownTimer = null
+  }
+  terminalStageRef.value?.removeEventListener('wheel', handleTerminalWheel)
+  window.removeEventListener('click', closeSnippetDrawerOnClick)
   window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('keydown', handleGlobalKeydown)
   for (const session of sessions.values()) {
     session.unlisten.forEach(fn => fn())
+    session.blocks.dispose()
     session.highlight.dispose()
     session.term.dispose()
   }
@@ -2091,6 +2717,7 @@ onBeforeUnmount(() => {
 
 defineExpose({
   sendCommand: sendSnippetCommand,
+  runSnippet,
   clearTerminal: clearCurrentTerminal,
   getCurrentCwd,
   fit: fitActive,

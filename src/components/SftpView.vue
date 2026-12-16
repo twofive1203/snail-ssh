@@ -151,6 +151,16 @@
         </button>
 
         <button
+          @click="remoteSearchOpen = !remoteSearchOpen"
+          :class="remoteSearchOpen ? 'text-cyan-300 bg-cyan-500/15 border-cyan-500/40' : 'text-slate-300 bg-surface-card border-surface-border hover:text-white hover:bg-surface-elevated'"
+          class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border transition-colors"
+          title="在远端目录递归搜索文件名或文件内容"
+        >
+          <Search class="w-3.5 h-3.5" />
+          <span>远端搜索</span>
+        </button>
+
+        <button
           @click="$emit('open-in-terminal', currentPath)"
           class="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-surface-card hover:bg-surface-elevated border border-surface-border text-slate-300 hover:text-white transition-colors"
           title="在此目录打开终端"
@@ -178,6 +188,22 @@
       <span class="text-brand-300 font-medium">已选中 {{ selectedFileNames.size }} 项</span>
       <div class="flex items-center gap-2">
         <button
+          @click="compressSelected('tar.gz')"
+          class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-card hover:bg-surface-elevated border border-surface-border text-purple-300 transition-colors"
+          title="将选中项打包为 .tar.gz"
+        >
+          <Archive class="w-3.5 h-3.5" />
+          <span>压缩 .tar.gz</span>
+        </button>
+        <button
+          @click="compressSelected('zip')"
+          class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-card hover:bg-surface-elevated border border-surface-border text-purple-300 transition-colors"
+          title="将选中项打包为 .zip"
+        >
+          <Archive class="w-3.5 h-3.5" />
+          <span>压缩 .zip</span>
+        </button>
+        <button
           @click="downloadSelected"
           class="flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-surface-card hover:bg-surface-elevated border border-surface-border text-cyan-400 transition-colors"
         >
@@ -199,6 +225,18 @@
         </button>
       </div>
     </div>
+
+    <!-- 远端递归搜索面板（与下方当前目录纯前端过滤框区分） -->
+    <RemoteSearchPanel
+      v-if="remoteSearchOpen"
+      :session-id="activeSessionId"
+      :base-dir="currentPath"
+      @close="remoteSearchOpen = false"
+      @navigate="navigateTo"
+      @edit-file="(p, line) => $emit('edit-file', p, line)"
+      @tail-file="(p) => $emit('tail-file', p)"
+      @toast="(msg, type) => $emit('toast', msg, type)"
+    />
 
     <!-- 名称过滤 -->
     <div class="h-10 px-4 flex items-center gap-2 border-b border-surface-border bg-surface-base shrink-0">
@@ -275,9 +313,9 @@
               <div class="flex items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
                   v-if="!file.isDir"
-                  @click="$emit('edit-file', joinPath(currentPath, file.name))"
+                  @click="openFileSmart(file)"
                   class="p-1 rounded hover:bg-surface-elevated text-brand-400 hover:text-brand-300"
-                  title="使用内置编辑器打开"
+                  :title="file.sizeBytes > MAX_EDITABLE_FILE_BYTES ? '超过 8MB，以大日志流式预览打开' : '使用内置编辑器打开'"
                 >
                   <Edit3 class="w-3.5 h-3.5" />
                 </button>
@@ -366,11 +404,15 @@ import {
   sftpRenameApi,
   sftpChmodApi,
   sftpChownApi,
-  sftpStatApi
+  sftpStatApi,
+  sftpCompressApi,
+  sftpExtractApi
 } from '@/api/tauri'
 import { confirmDialog, promptDialog } from '@/composables/useDialog'
 import { settings, groupById, groupColorOf } from '@/composables/useAppSettings'
+import { MAX_EDITABLE_FILE_BYTES, defaultArchiveName, ensureArchiveExtension, isExtractableArchive } from '@/utils/archive'
 import ContextMenu from '@/components/ContextMenu.vue'
+import RemoteSearchPanel from '@/components/RemoteSearchPanel.vue'
 import {
   Folder,
   FolderOpen,
@@ -398,7 +440,9 @@ import {
   Info,
   FilePlus,
   Bookmark,
-  Columns2
+  Columns2,
+  ScrollText,
+  FolderArchive
 } from 'lucide-vue-next'
 
 const props = withDefaults(
@@ -418,7 +462,8 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'select-host', host: HostItem): void
-  (e: 'edit-file', fullPath: string): void
+  (e: 'edit-file', fullPath: string, lineNumber?: number): void
+  (e: 'tail-file', fullPath: string): void
   (e: 'download-file', file: SftpFileItem, remotePath: string): void
   (e: 'download-files', refs: RemoteFileRef[]): void
   (e: 'upload-trigger', remoteDir: string): void
@@ -429,6 +474,7 @@ const emit = defineEmits<{
 }>()
 
 const showBookmarks = ref(false)
+const remoteSearchOpen = ref(false)
 
 const showHostDropdown = ref(false)
 // 进入视图后由 sftp_home_dir 解析为远端家目录
@@ -489,9 +535,9 @@ const isAllSelected = computed(() => {
   return selectable.length > 0 && selectable.every(f => selectedFileNames.value.has(f.name))
 })
 
-// 传输完成会刷新所有已打开的 SFTP 视图。慢的旧列目录不能盖掉后发的结果，
-// 否则刚传上的文件会从列表里消失，看起来像没触发上传。
+// 慢的旧列目录不能盖掉后发的结果，否则刚传上的文件会从列表里消失。
 let listSeq = 0
+let isUnmounted = false
 
 const loadFiles = async () => {
   // 没有会话时不发请求，避免出现"会话不存在"的报错
@@ -509,14 +555,14 @@ const loadFiles = async () => {
   loading.value = true
   try {
     const list = await sftpReadDirApi(sessionId, path)
-    if (seq !== listSeq) return
+    if (isUnmounted || seq !== listSeq || sessionId !== props.activeSessionId) return
     files.value = list
     selectedFileNames.value.clear()
   } catch (err: any) {
-    if (seq !== listSeq) return
+    if (isUnmounted || seq !== listSeq || sessionId !== props.activeSessionId) return
     emit('toast', `加载目录失败: ${err?.message || err}`, 'error')
   } finally {
-    if (seq === listSeq) loading.value = false
+    if (!isUnmounted && seq === listSeq) loading.value = false
   }
 }
 
@@ -573,6 +619,16 @@ const navigateToSegment = (idx: number) => {
   navigateTo(target)
 }
 
+const openFileSmart = (file: SftpFileItem) => {
+  const fullPath = joinPath(currentPath.value, file.name)
+  if (file.sizeBytes > MAX_EDITABLE_FILE_BYTES) {
+    emit('toast', `${file.name} 超过 8MB，已自动切换为流式大日志预览模式`, 'info')
+    emit('tail-file', fullPath)
+    return
+  }
+  emit('edit-file', fullPath)
+}
+
 const handleFileClick = (file: SftpFileItem) => {
   if (file.isDir) {
     if (file.name === '..') {
@@ -582,14 +638,18 @@ const handleFileClick = (file: SftpFileItem) => {
       navigateTo(joinPath(currentPath.value, file.name))
     }
   } else if (file.editable) {
-    emit('edit-file', joinPath(currentPath.value, file.name))
+    openFileSmart(file)
   }
   // 不可编辑文件单击不做任何事，避免误触下载；改用双击
 }
 
-// 双击：目录进入、可编辑文件打开编辑器、其余文件直接下载
+// 双击：目录进入、可编辑或超 8MB 文件打开编辑器/大日志预览、其余文件直接下载
 const handleFileDoubleClick = (file: SftpFileItem) => {
   if (file.isDir || file.editable) return
+  if (file.sizeBytes > MAX_EDITABLE_FILE_BYTES && /\.(log|txt|out|err|json|csv|sql)$/i.test(file.name)) {
+    openFileSmart(file)
+    return
+  }
   handleDownload(file)
 }
 
@@ -777,10 +837,20 @@ const fileMenuItems = computed<ContextMenuItem[]>(() => {
   const file = fileMenu.value.target
   if (!file) return []
   const items: ContextMenuItem[] = []
+  const batchCount = selectedFileNames.value.has(file.name) ? selectedFileNames.value.size : 1
+  const compressSuffix = batchCount > 1 ? `（已选 ${batchCount} 项）` : ''
   if (!file.isDir) {
-    items.push({ key: 'edit', label: '使用内置编辑器打开', icon: Edit3 })
+    items.push({ key: 'edit', label: file.sizeBytes > MAX_EDITABLE_FILE_BYTES ? '流式预览（超过 8MB）' : '使用内置编辑器打开', icon: Edit3 })
+    items.push({ key: 'tail', label: '流式预览 / 实时追踪 (Tail)', icon: ScrollText })
   }
   items.push({ key: 'download', label: file.isDir ? '下载整个目录' : '下载到本地', icon: Download })
+  items.push({ divider: true })
+  items.push({ key: 'compress-targz', label: `压缩为 .tar.gz${compressSuffix}`, icon: Archive })
+  items.push({ key: 'compress-zip', label: `压缩为 .zip${compressSuffix}`, icon: Archive })
+  if (!file.isDir && isExtractableArchive(file.name)) {
+    items.push({ key: 'extract-here', label: '解压到当前目录', icon: FolderArchive })
+    items.push({ key: 'extract-subdir', label: '解压到同名文件夹', icon: FolderArchive })
+  }
   items.push({ divider: true })
   items.push({ key: 'rename', label: '重命名', icon: Compass })
   items.push({ key: 'chmod', label: '修改权限', icon: Lock })
@@ -792,12 +862,90 @@ const fileMenuItems = computed<ContextMenuItem[]>(() => {
   return items
 })
 
+const runCompress = async (names: string[], format: 'tar.gz' | 'zip') => {
+  if (!props.activeSessionId || names.length === 0) return
+  const input = await promptDialog({
+    title: `压缩为 .${format}`,
+    message: `将 ${names.length === 1 ? names[0] : `${names.length} 项`} 打包到当前目录：`,
+    detail: currentPath.value,
+    input: {
+      label: '归档文件名',
+      value: defaultArchiveName(names, format),
+      placeholder: defaultArchiveName(names, format),
+      required: true
+    },
+    confirmText: '开始压缩'
+  })
+  if (!input) return
+  const archiveName = ensureArchiveExtension(input, format)
+  emit('toast', `正在远端压缩 ${archiveName}...`, 'info')
+  try {
+    const outPath = await sftpCompressApi(props.activeSessionId, currentPath.value, names, archiveName, format, false)
+    emit('toast', `压缩完成: ${outPath}`, 'success')
+    await loadFiles()
+  } catch (e: any) {
+    const msg = String(e?.message || e)
+    if (msg.startsWith('ARCHIVE_EXISTS:')) {
+      const ok = await confirmDialog({
+        title: '归档文件已存在',
+        variant: 'warning',
+        message: `${archiveName} 已存在，是否覆盖？`,
+        detail: msg.slice('ARCHIVE_EXISTS:'.length),
+        confirmText: '覆盖压缩',
+        cancelText: '取消'
+      })
+      if (!ok) return
+      try {
+        const outPath = await sftpCompressApi(props.activeSessionId, currentPath.value, names, archiveName, format, true)
+        emit('toast', `压缩完成: ${outPath}`, 'success')
+        await loadFiles()
+      } catch (retryErr: any) {
+        emit('toast', `压缩失败: ${retryErr?.message || retryErr}`, 'error')
+      }
+      return
+    }
+    emit('toast', msg, 'error')
+  }
+}
+
+const compressSelected = async (format: 'tar.gz' | 'zip') => {
+  const names = selectedFiles.value.map(f => f.name)
+  if (names.length === 0) return
+  await runCompress(names, format)
+}
+
+const runExtract = async (file: SftpFileItem, createSubdir: boolean) => {
+  if (!props.activeSessionId) return
+  const fullPath = joinPath(currentPath.value, file.name)
+  emit('toast', `正在远端解压 ${file.name}...`, 'info')
+  try {
+    const dest = await sftpExtractApi(props.activeSessionId, fullPath, currentPath.value, createSubdir)
+    emit('toast', `解压完成: ${dest}`, 'success')
+    await loadFiles()
+  } catch (e: any) {
+    emit('toast', String(e?.message || e), 'error')
+  }
+}
+
 const handleFileMenuSelect = async (item: ContextMenuItem) => {
   const file = fileMenu.value.target
   if (!file || !item.key) return
   switch (item.key) {
     case 'download': handleDownload(file); break
-    case 'edit': emit('edit-file', joinPath(currentPath.value, file.name)); break
+    case 'edit': openFileSmart(file); break
+    case 'tail': emit('tail-file', joinPath(currentPath.value, file.name)); break
+    case 'compress-targz': {
+      const names = selectedFileNames.value.has(file.name) ? selectedFiles.value.map(f => f.name) : [file.name]
+      await runCompress(names, 'tar.gz')
+      break
+    }
+    case 'compress-zip': {
+      const names = selectedFileNames.value.has(file.name) ? selectedFiles.value.map(f => f.name) : [file.name]
+      await runCompress(names, 'zip')
+      break
+    }
+    case 'extract-here': await runExtract(file, false); break
+    case 'extract-subdir': await runExtract(file, true); break
     case 'copy-path':
       await navigator.clipboard.writeText(joinPath(currentPath.value, file.name))
       emit('toast', '已复制绝对路径到剪贴板', 'success')
@@ -976,15 +1124,31 @@ onMounted(async () => {
   loadFiles()
 })
 
+// 传输完成后刷新当前目录，让新上传/下载的文件立刻可见。
+// 批量传输时每个文件都会触发一次：合并防抖，避免重复读目录与重复报错。
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearRefreshTimer = () => {
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = null
+}
+
 // 主机/会话切换后重新解析家目录并加载
 watch(
   () => [props.activeSessionId, props.currentHost?.id].join('|'),
   async () => {
+    clearRefreshTimer()
+    const sid = props.activeSessionId
+    if (!sid) {
+      await loadFiles()
+      return
+    }
     if (props.initialPath && props.initialPath !== '~' && props.initialPath !== '/') {
       currentPath.value = props.initialPath
     } else {
       currentPath.value = '/'
-      if (props.activeSessionId) await resolveHome()
+      await resolveHome()
+      if (isUnmounted || sid !== props.activeSessionId) return
     }
     loadFiles()
   }
@@ -996,25 +1160,22 @@ defineExpose({
   refresh: loadFiles
 })
 
-// 传输完成后刷新当前目录，让新上传/下载的文件立刻可见。
-// 批量传输时每个文件都会触发一次：合并防抖，避免重复读目录与重复报错。
-let refreshTimer: ReturnType<typeof setTimeout> | null = null
-
 watch(
   () => props.refreshSignal,
   (val, old) => {
     if (val === undefined || old === undefined) return
     if (!props.activeSessionId) return
-    if (refreshTimer) clearTimeout(refreshTimer)
+    clearRefreshTimer()
     refreshTimer = setTimeout(() => {
       refreshTimer = null
-      if (props.activeSessionId) void loadFiles()
+      if (!isUnmounted && props.activeSessionId) void loadFiles()
     }, 250)
   }
 )
 
 onUnmounted(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-  refreshTimer = null
+  isUnmounted = true
+  listSeq++
+  clearRefreshTimer()
 })
 </script>

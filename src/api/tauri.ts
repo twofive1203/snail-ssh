@@ -7,11 +7,14 @@ import type {
   AuthPromptEvent,
   CommandHistoryEntry,
   ConnectionTestResult,
+  FileChunkResponse,
   FileDragDropEvent,
   HostItem,
   HostProbeResult,
   ImportPreview,
   KnownHostEntry,
+  LogTailPayload,
+  RemoteSearchResponse,
   RemoteSystemMetrics,
   SftpFileItem,
   SftpProgressPayload,
@@ -20,7 +23,9 @@ import type {
   TrustedEndpoint,
   TunnelStatus,
   ShellMenuStatus,
-  ExplorerLaunchNotice
+  ExplorerLaunchNotice,
+  ZmodemOfferPayload,
+  ZmodemDonePayload
 } from '@/types'
 import { buildSshConfig } from '@/utils/connectConfig'
 
@@ -506,6 +511,57 @@ export async function onSshClosed(sessionId: string, callback: (reason: string) 
 }
 
 // ==========================================
+// Zmodem (rz / sz) 传输 API
+// ==========================================
+export async function setZmodemEnabledApi(enabled: boolean): Promise<void> {
+  if (!isTauri()) return
+  await invoke('set_zmodem_enabled', { enabled })
+}
+
+export async function zmodemAcceptUploadApi(
+  sessionId: string,
+  localPaths: string[],
+  taskId: string
+): Promise<void> {
+  if (!isTauri()) return
+  await invoke('zmodem_accept_upload', { sessionId, localPaths, taskId })
+}
+
+export async function zmodemAcceptDownloadApi(
+  sessionId: string,
+  targetDir: string,
+  taskId: string
+): Promise<void> {
+  if (!isTauri()) return
+  await invoke('zmodem_accept_download', { sessionId, targetDir, taskId })
+}
+
+export async function zmodemCancelApi(sessionId: string): Promise<void> {
+  if (!isTauri()) return
+  await invoke('zmodem_cancel', { sessionId })
+}
+
+export async function onSshZmodemOffer(
+  sessionId: string,
+  callback: (payload: ZmodemOfferPayload) => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {}
+  return await listen<ZmodemOfferPayload>(`ssh-zmodem-offer-${sessionId}`, (event) => {
+    callback(event.payload)
+  })
+}
+
+export async function onSshZmodemDone(
+  sessionId: string,
+  callback: (payload: ZmodemDonePayload) => void
+): Promise<UnlistenFn> {
+  if (!isTauri()) return () => {}
+  return await listen<ZmodemDonePayload>(`ssh-zmodem-done-${sessionId}`, (event) => {
+    callback(event.payload)
+  })
+}
+
+// ==========================================
 // 命令历史 (命令补全 + 联想)
 // ==========================================
 const HISTORY_MOCK_KEY = 'snail_ssh_history'
@@ -825,6 +881,151 @@ export async function sftpStatApi(sessionId: string, path: string): Promise<Sftp
     return await invoke<SftpFileItem>('sftp_stat', { sessionId, path })
   }
   return null
+}
+
+// 远端递归搜索（按文件名 / 按内容）
+export async function sftpSearchFilesApi(
+  sessionId: string,
+  baseDir: string,
+  query: string,
+  mode: 'name' | 'content',
+  caseSensitive = false,
+  includeHidden = false,
+  maxResults = 200
+): Promise<RemoteSearchResponse> {
+  if (isTauri()) {
+    return await invoke<RemoteSearchResponse>('sftp_search_files', {
+      sessionId,
+      baseDir,
+      query,
+      mode,
+      caseSensitive,
+      includeHidden,
+      maxResults
+    })
+  }
+  const q = query.trim().toLowerCase()
+  if (!q) return { items: [], truncated: false, engine: mode === 'content' ? 'rg' : 'find' }
+  const mockItems = mode === 'content'
+    ? [
+        { path: `${baseDir.replace(/\/+$/, '') || ''}/nginx.conf`, name: 'nginx.conf', isDir: false, lineNumber: 12, linePreview: `error_log /var/log/nginx/error.log warn; # mock match: ${query}` },
+        { path: `${baseDir.replace(/\/+$/, '') || ''}/app-upstream.yaml`, name: 'app-upstream.yaml', isDir: false, lineNumber: 28, linePreview: `upstream backend { server 127.0.0.1:8080; } # ${query}` }
+      ]
+    : [
+        { path: `${baseDir.replace(/\/+$/, '') || ''}/nginx.conf`, name: 'nginx.conf', isDir: false },
+        { path: `${baseDir.replace(/\/+$/, '') || ''}/conf.d`, name: 'conf.d', isDir: true }
+      ].filter(i => i.name.toLowerCase().includes(q) || q.length > 0)
+  return { items: mockItems, truncated: false, engine: mode === 'content' ? 'rg' : 'find' }
+}
+
+// 远端压缩（.tar.gz / .zip）
+export async function sftpCompressApi(
+  sessionId: string,
+  baseDir: string,
+  names: string[],
+  archiveName: string,
+  format: 'tar.gz' | 'zip',
+  overwrite = false
+): Promise<string> {
+  if (isTauri()) {
+    return await invoke<string>('sftp_compress', {
+      sessionId,
+      baseDir,
+      names,
+      archiveName,
+      format,
+      overwrite
+    })
+  }
+  const cleanDir = baseDir.replace(/\/+$/, '')
+  return `${cleanDir}/${archiveName}`
+}
+
+// 远端解压
+export async function sftpExtractApi(
+  sessionId: string,
+  archivePath: string,
+  targetDir: string,
+  createSubdir = false
+): Promise<string> {
+  if (isTauri()) {
+    return await invoke<string>('sftp_extract', {
+      sessionId,
+      archivePath,
+      targetDir,
+      createSubdir
+    })
+  }
+  return targetDir
+}
+
+// 大日志流式读取尾部（默认 256KB）
+export async function sftpReadFileTailApi(
+  sessionId: string,
+  path: string,
+  tailBytes = 256 * 1024
+): Promise<FileChunkResponse> {
+  if (isTauri()) {
+    return await invoke<FileChunkResponse>('sftp_read_file_tail', { sessionId, path, tailBytes })
+  }
+  const sample = [
+    `2026-12-15 10:00:01.102 [INFO]  server: listening on 0.0.0.0:8080 (${path})`,
+    '2026-12-15 10:00:03.418 [INFO]  worker: connected to redis://127.0.0.1:6379',
+    '2026-12-15 10:00:05.890 [WARN]  pool: connection usage reached 82%',
+    '2026-12-15 10:00:07.015 [ERROR] upstream: timeout waiting for 10.0.0.12:9000',
+    '2026-12-15 10:00:08.204 [INFO]  retry: request succeeded on fallback node'
+  ].join('\n') + '\n'
+  const size = new TextEncoder().encode(sample).length
+  return { content: sample, startOffset: 0, endOffset: size, fileSize: size, truncatedHead: false }
+}
+
+// 大日志按偏移读取分段
+export async function sftpReadFileChunkApi(
+  sessionId: string,
+  path: string,
+  startOffset: number,
+  length = 256 * 1024
+): Promise<FileChunkResponse> {
+  if (isTauri()) {
+    return await invoke<FileChunkResponse>('sftp_read_file_chunk', { sessionId, path, startOffset, length })
+  }
+  return { content: '', startOffset, endOffset: startOffset, fileSize: startOffset, truncatedHead: false }
+}
+
+// 启动大日志实时追踪（SFTP stat 轮询 + 增量读）
+export async function sftpStartLogTailApi(
+  sessionId: string,
+  path: string,
+  fromOffset: number
+): Promise<string> {
+  if (isTauri()) {
+    return await invoke<string>('sftp_start_log_tail', { sessionId, path, fromOffset })
+  }
+  return `mock-tail-${Date.now()}`
+}
+
+export async function sftpStopLogTailApi(tailId: string): Promise<void> {
+  if (isTauri()) {
+    await invoke('sftp_stop_log_tail', { tailId })
+  }
+}
+
+export async function onSftpLogTail(
+  tailId: string,
+  callback: (payload: LogTailPayload) => void
+): Promise<UnlistenFn> {
+  if (isTauri()) {
+    return await listen<LogTailPayload>(`sftp-log-tail-${tailId}`, (event) => {
+      callback(event.payload)
+    })
+  }
+  // 浏览器预览下模拟每 2 秒追加一行日志
+  let seq = 1
+  const timer = window.setInterval(() => {
+    const line = `${new Date().toISOString()} [INFO]  preview-tail: heartbeat #${seq++}\n`
+    callback({ chunk: line, newOffset: seq * 64, fileSize: seq * 64, rotated: false })
+  }, 2000)
+  return () => window.clearInterval(timer)
 }
 
 export async function sftpUploadFileApi(sessionId: string, localPath: string, remotePath: string, taskId: string, resume = false): Promise<void> {

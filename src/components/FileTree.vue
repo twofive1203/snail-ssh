@@ -112,6 +112,16 @@
         >
           <Eye class="w-3.5 h-3.5" />
         </button>
+
+        <!-- 远端递归搜索 -->
+        <button
+          @click="remoteSearchOpen = !remoteSearchOpen"
+          class="p-1 rounded transition-colors"
+          :class="remoteSearchOpen ? 'text-cyan-300 bg-cyan-500/15' : 'text-slate-400 hover:text-white hover:bg-surface-elevated'"
+          title="远端递归搜索（按文件名 / 按内容）"
+        >
+          <Search class="w-3.5 h-3.5" />
+        </button>
       </div>
 
       <!-- 快速书签 -->
@@ -186,6 +196,18 @@
         <FolderSearch class="w-3 h-3" />
       </button>
     </div>
+
+    <!-- 3.5 远端递归搜索面板 -->
+    <RemoteSearchPanel
+      v-if="remoteSearchOpen"
+      :session-id="sessionId"
+      :base-dir="currentPath"
+      @close="remoteSearchOpen = false"
+      @navigate="jumpToPath"
+      @edit-file="(p, line) => emit('edit-file', p, line)"
+      @tail-file="(p) => emit('tail-file', p)"
+      @toast="(msg, type) => emit('toast', msg, type)"
+    />
 
     <!-- 4. 主内容区：树形视图 或 列表视图 -->
     <div class="flex-1 overflow-y-auto custom-scrollbar relative p-1" @contextmenu.prevent="handleEmptyAreaContextMenu($event)">
@@ -351,10 +373,15 @@ import {
   Users,
   Info,
   Locate,
-  Activity
+  Activity,
+  Search,
+  ScrollText,
+  Archive,
+  FolderArchive
 } from 'lucide-vue-next'
 import ContextMenu from '@/components/ContextMenu.vue'
 import FileTreeNodeItem from '@/components/FileTreeNodeItem.vue'
+import RemoteSearchPanel from '@/components/RemoteSearchPanel.vue'
 import type { ContextMenuItem, FileTreeNode, HostItem, SftpFileItem } from '@/types'
 import {
   sftpReadDirApi,
@@ -365,10 +392,13 @@ import {
   sftpRenameApi,
   sftpChmodApi,
   sftpChownApi,
-  sftpStatApi
+  sftpStatApi,
+  sftpCompressApi,
+  sftpExtractApi
 } from '@/api/tauri'
 import { confirmDialog, promptDialog } from '@/composables/useDialog'
 import { settings, groupById, groupColorOf } from '@/composables/useAppSettings'
+import { MAX_EDITABLE_FILE_BYTES, defaultArchiveName, ensureArchiveExtension, isExtractableArchive } from '@/utils/archive'
 
 const props = withDefaults(
   defineProps<{
@@ -395,7 +425,8 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'toggle-collapse'): void
   (e: 'open-in-terminal', path: string): void
-  (e: 'edit-file', filePath: string): void
+  (e: 'edit-file', filePath: string, lineNumber?: number): void
+  (e: 'tail-file', filePath: string): void
   (e: 'download-file', file: SftpFileItem, remotePath: string): void
   (e: 'upload-trigger', remoteDir: string): void
   (e: 'toast', msg: string, type: 'info' | 'success' | 'warning' | 'error'): void
@@ -419,6 +450,7 @@ const selectedNode = ref<FileTreeNode | null>(null)
 const showHidden = ref(true)
 const loading = ref(false)
 const showBookmarks = ref(false)
+const remoteSearchOpen = ref(false)
 const editingPathInput = ref(false)
 const pathInputBuffer = ref('/')
 const pathInputRef = ref<HTMLInputElement | null>(null)
@@ -465,13 +497,21 @@ const contextMenuItems = computed<ContextMenuItem[]>(() => {
 
   const items: ContextMenuItem[] = []
   if (!node.isDir) {
-    items.push({ key: 'edit', label: '使用内置编辑器打开', icon: Edit3 })
+    items.push({ key: 'edit', label: node.sizeBytes > MAX_EDITABLE_FILE_BYTES ? '流式预览（超过 8MB）' : '使用内置编辑器打开', icon: Edit3 })
+    items.push({ key: 'tail', label: '流式预览 / 实时追踪 (Tail)', icon: ScrollText })
     items.push({ key: 'download', label: '下载到本地', icon: Download })
   } else {
     items.push({ key: 'download-dir', label: '下载整个目录', icon: Download })
     items.push({ key: 'open-term', label: '在右侧终端打开', icon: Terminal })
   }
 
+  items.push({ divider: true })
+  items.push({ key: 'compress-targz', label: '压缩为 .tar.gz', icon: Archive })
+  items.push({ key: 'compress-zip', label: '压缩为 .zip', icon: Archive })
+  if (!node.isDir && isExtractableArchive(node.name)) {
+    items.push({ key: 'extract-here', label: '解压到当前目录', icon: FolderArchive })
+    items.push({ key: 'extract-subdir', label: '解压到同名文件夹', icon: FolderArchive })
+  }
   items.push({ divider: true })
   items.push({ key: 'copy-path', label: '复制绝对路径', icon: Copy })
   items.push({ key: 'new-folder-child', label: '在此新建子目录', icon: FolderPlus })
@@ -519,11 +559,19 @@ const toSftpItem = (node: FileTreeNode): SftpFileItem => ({
   isHidden: node.isHidden
 })
 
+// 丢弃过期请求：家目录探测比直接列 `/` 慢，不能让后发的跳转被先发的结果盖掉
+let loadSeq = 0
+let isUnmounted = false
+
 // 加载指定目录下的子项
-const fetchDirChildren = async (dirPath: string): Promise<FileTreeNode[]> => {
-  if (!props.sessionId) return []
+const fetchDirChildren = async (
+  dirPath: string,
+  expectedSeq?: number,
+  sessionId = props.sessionId
+): Promise<FileTreeNode[]> => {
+  if (!sessionId) return []
   try {
-    const rawItems = await sftpReadDirApi(props.sessionId, dirPath)
+    const rawItems = await sftpReadDirApi(sessionId, dirPath)
     return rawItems
       .filter(item => item.name !== '..')
       .map(item => ({
@@ -544,41 +592,46 @@ const fetchDirChildren = async (dirPath: string): Promise<FileTreeNode[]> => {
         loaded: false
       }))
   } catch (err: any) {
-    emit('toast', `读取目录 ${dirPath} 失败: ${err?.message || err}`, 'error')
+    // 组件已卸载、会话已切换/置空，或已被更新的目录请求覆盖时，不再弹出过期报错
+    const stale =
+      isUnmounted
+      || sessionId !== props.sessionId
+      || (expectedSeq !== undefined && expectedSeq !== loadSeq)
+    if (!stale) {
+      emit('toast', `读取目录 ${dirPath} 失败: ${err?.message || err}`, 'error')
+    }
     return []
   }
 }
 
 /** 展开 `~` / `~/xxx`。家目录探测失败时，纯 `~` 回退到根目录，避免文件区空着。 */
-const expandHome = async (targetPath: string): Promise<string> => {
+const expandHome = async (targetPath: string, sessionId = props.sessionId): Promise<string> => {
   const trimmed = targetPath.trim()
-  if (!props.sessionId) return trimmed || '/'
+  if (!sessionId) return trimmed || '/'
   if (trimmed !== '~' && !trimmed.startsWith('~/')) return trimmed || '/'
-  const home = await sftpHomeDirApi(props.sessionId).catch(() => '')
+  const home = await sftpHomeDirApi(sessionId).catch(() => '')
   if (!home) return trimmed === '~' ? '/' : trimmed
   if (trimmed === '~') return home
   const rest = trimmed.slice(2).replace(/^\/+/, '')
   return rest ? `${home.replace(/\/+$/, '')}/${rest}` : home
 }
 
-// 丢弃过期请求：家目录探测比直接列 `/` 慢，不能让后发的跳转被先发的结果盖掉
-let loadSeq = 0
-
 // 初始化加载家目录或指定目录
 const loadInitialPath = async (targetPath: string) => {
-  if (!props.sessionId) return
+  const sid = props.sessionId
+  if (!sid) return
   const seq = ++loadSeq
   loading.value = true
   try {
-    const resolved = await expandHome(targetPath)
-    if (seq !== loadSeq) return
+    const resolved = await expandHome(targetPath, sid)
+    if (isUnmounted || seq !== loadSeq || sid !== props.sessionId) return
     currentPath.value = resolved
     if (resolved.startsWith('/')) emit('update:currentPath', resolved)
-    const children = await fetchDirChildren(resolved)
-    if (seq !== loadSeq) return
+    const children = await fetchDirChildren(resolved, seq, sid)
+    if (isUnmounted || seq !== loadSeq || sid !== props.sessionId) return
     rootNodes.value = children
   } finally {
-    if (seq === loadSeq) {
+    if (!isUnmounted && seq === loadSeq) {
       loading.value = false
       pathReady.value = true
     }
@@ -622,9 +675,18 @@ const handleSelectNode = (node: FileTreeNode) => {
   selectedNode.value = node
 }
 
+const openNodeSmart = (node: FileTreeNode) => {
+  if (node.sizeBytes > MAX_EDITABLE_FILE_BYTES) {
+    emit('toast', `${node.name} 超过 8MB，已自动切换为流式大日志预览模式`, 'info')
+    emit('tail-file', node.path)
+    return
+  }
+  emit('edit-file', node.path)
+}
+
 const handleOpenFile = (node: FileTreeNode) => {
-  if (!node.isDir && node.editable) {
-    emit('edit-file', node.path)
+  if (!node.isDir && (node.editable || (node.sizeBytes > MAX_EDITABLE_FILE_BYTES && /\.(log|txt|out|err|json|csv|sql)$/i.test(node.name)))) {
+    openNodeSmart(node)
   } else if (!node.isDir) {
     const sftpItem: SftpFileItem = {
       name: node.name,
@@ -903,13 +965,87 @@ const handleEmptyAreaContextMenu = (evt: MouseEvent) => {
   }
 }
 
+const compressNode = async (node: FileTreeNode, format: 'tar.gz' | 'zip') => {
+  if (!props.sessionId) return
+  const baseDir = parentDirOf(node.path)
+  const input = await promptDialog({
+    title: `压缩为 .${format}`,
+    message: `将 ${node.name} 打包到 ${baseDir}：`,
+    input: {
+      label: '归档文件名',
+      value: defaultArchiveName([node.name], format),
+      placeholder: defaultArchiveName([node.name], format),
+      required: true
+    },
+    confirmText: '开始压缩'
+  })
+  if (!input) return
+  const archiveName = ensureArchiveExtension(input, format)
+  emit('toast', `正在远端压缩 ${archiveName}...`, 'info')
+  try {
+    const outPath = await sftpCompressApi(props.sessionId, baseDir, [node.name], archiveName, format, false)
+    emit('toast', `压缩完成: ${outPath}`, 'success')
+    await refreshCurrent()
+  } catch (e: any) {
+    const msg = String(e?.message || e)
+    if (msg.startsWith('ARCHIVE_EXISTS:')) {
+      const ok = await confirmDialog({
+        title: '归档文件已存在',
+        variant: 'warning',
+        message: `${archiveName} 已存在，是否覆盖？`,
+        detail: msg.slice('ARCHIVE_EXISTS:'.length),
+        confirmText: '覆盖压缩',
+        cancelText: '取消'
+      })
+      if (!ok) return
+      try {
+        const outPath = await sftpCompressApi(props.sessionId, baseDir, [node.name], archiveName, format, true)
+        emit('toast', `压缩完成: ${outPath}`, 'success')
+        await refreshCurrent()
+      } catch (retryErr: any) {
+        emit('toast', `压缩失败: ${retryErr?.message || retryErr}`, 'error')
+      }
+      return
+    }
+    emit('toast', msg, 'error')
+  }
+}
+
+const extractNode = async (node: FileTreeNode, createSubdir: boolean) => {
+  if (!props.sessionId) return
+  const targetDir = parentDirOf(node.path)
+  emit('toast', `正在远端解压 ${node.name}...`, 'info')
+  try {
+    const dest = await sftpExtractApi(props.sessionId, node.path, targetDir, createSubdir)
+    emit('toast', `解压完成: ${dest}`, 'success')
+    await refreshCurrent()
+  } catch (e: any) {
+    emit('toast', String(e?.message || e), 'error')
+  }
+}
+
 const handleContextMenuSelect = async (item: ContextMenuItem) => {
   const node = contextMenu.value.targetNode
   if (!item.key) return
 
   switch (item.key) {
     case 'edit':
-      if (node) emit('edit-file', node.path)
+      if (node) openNodeSmart(node)
+      break
+    case 'tail':
+      if (node) emit('tail-file', node.path)
+      break
+    case 'compress-targz':
+      if (node) await compressNode(node, 'tar.gz')
+      break
+    case 'compress-zip':
+      if (node) await compressNode(node, 'zip')
+      break
+    case 'extract-here':
+      if (node) await extractNode(node, false)
+      break
+    case 'extract-subdir':
+      if (node) await extractNode(node, true)
       break
     case 'download':
     case 'download-dir':
@@ -1009,35 +1145,47 @@ const downloadSelectedNode = () => {
   emit('download-file', sftpItem, node.path)
 }
 
+// 批量上传/下载时每个文件完成都会推一次 refreshSignal：合并成一次刷新，
+// 避免同一目录被重复读取，也让失效会话的重连重试不被重复请求掩盖。
+let refreshTimer: ReturnType<typeof setTimeout> | null = null
+
+const clearRefreshTimer = () => {
+  if (refreshTimer) clearTimeout(refreshTimer)
+  refreshTimer = null
+}
+
 watch(
   () => props.sessionId,
   (sid) => {
-    if (!sid) return
+    clearRefreshTimer()
+    if (!sid) {
+      // 会话正在重连或关闭：作废所有在途目录请求并结束 loading
+      loadSeq++
+      loading.value = false
+      return
+    }
     // 新会话 initialPath 为 ~；已浏览过的会话带回绝对路径，避免折叠侧边栏后回到根目录
     loadInitialPath(props.initialPath || '~')
   },
   { immediate: true }
 )
 
-// 批量上传/下载时每个文件完成都会推一次 refreshSignal：合并成一次刷新，
-// 避免同一目录被重复读取，也让失效会话的重连重试不被重复请求掩盖。
-let refreshTimer: ReturnType<typeof setTimeout> | null = null
-
 watch(
   () => props.refreshSignal,
   () => {
     if (!props.sessionId || !pathReady.value) return
-    if (refreshTimer) clearTimeout(refreshTimer)
+    clearRefreshTimer()
     refreshTimer = setTimeout(() => {
       refreshTimer = null
-      if (props.sessionId && pathReady.value) void refreshCurrent()
+      if (!isUnmounted && props.sessionId && pathReady.value) void refreshCurrent()
     }, 250)
   }
 )
 
 onUnmounted(() => {
-  if (refreshTimer) clearTimeout(refreshTimer)
-  refreshTimer = null
+  isUnmounted = true
+  loadSeq++
+  clearRefreshTimer()
 })
 
 const syncing = ref(false)

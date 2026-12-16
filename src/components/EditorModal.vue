@@ -76,6 +76,7 @@ const props = defineProps<{
   open: boolean
   filePath: string
   sessionId?: string
+  initialLine?: number
 }>()
 
 const emit = defineEmits<{
@@ -131,6 +132,7 @@ const loadFile = async () => {
       parent: hostRef.value,
       path: props.filePath,
       text,
+      initialLine: props.initialLine,
       onChange: (value, nextCursor) => {
         docText.value = value
         cursor.value = nextCursor
