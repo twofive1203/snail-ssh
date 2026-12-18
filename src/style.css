@@ -61,6 +61,13 @@
   background: #3a4561;
 }
 
+/* 语法高亮和命令耗时角标都是盖在文字上的 xterm decoration。
+   不关掉指针事件时，右键会打在这些空 div 上，WebView2 不再把这次点击当成终端粘贴。 */
+.xterm .xterm-decoration-container,
+.xterm .xterm-decoration {
+  pointer-events: none;
+}
+
 /* 在线编辑器滚动条，跟终端视口同一套暗色 */
 .cm-scroller::-webkit-scrollbar {
   width: 8px;

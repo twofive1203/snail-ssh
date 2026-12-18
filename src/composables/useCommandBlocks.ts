@@ -134,45 +134,71 @@ export const useCommandBlocks = (
     const failed = typeof block.exitCode === 'number' && block.exitCode !== 0
     const color = failed ? '#f43f5e' : ok ? '#10b981' : '#38bdf8'
 
+    // xterm 的右锚点实现是 `style.right = x ? px : ''`，x 为 0 会被当成没设置，
+    // 角标既没有 left 也没有 right，绝对定位就落在屏幕最左侧。
+    // 宽度只有 2 格时，"95ms" / "8.9s" 会被裁成截图里那种残缺数字，并盖住行首。
     const deco = term.registerDecoration({
       marker: block.startMarker,
       anchor: 'right',
-      x: 0,
-      width: 2,
+      x: 2,
+      width: 12,
       height: 1,
+      layer: 'top',
       overviewRulerOptions: {
         color,
-        position: 'left'
+        position: 'right'
       }
     })
     if (!deco) return
 
     deco.onRender((el) => {
+      // 视口外或 alt-buffer 时，xterm 先把 display 设成 none 再触发 onRender。
+      // 这里如果改回 flex，滚出视口的角标会粘在旧的 top 上，叠到别的行。
+      if (el.style.display === 'none') return
+
+      const screen = term.element?.querySelector('.xterm-screen') as HTMLElement | null
+      if (screen && term.cols > 0 && term.rows > 0) {
+        const cellW = screen.clientWidth / term.cols
+        const cellH = screen.clientHeight / term.rows
+        if (cellW > 0 && cellH > 0) {
+          const cells = Math.min(14, Math.max(6, term.cols - 4))
+          el.style.left = 'auto'
+          el.style.right = `${Math.round(cellW * 2)}px`
+          el.style.width = `${Math.round(cellW * cells)}px`
+          el.style.height = `${Math.round(cellH)}px`
+          el.style.lineHeight = `${Math.round(cellH)}px`
+        }
+      }
+
       el.style.pointerEvents = 'none'
       el.style.display = 'flex'
       el.style.alignItems = 'center'
       el.style.justifyContent = 'flex-end'
-      el.style.overflow = 'visible'
-      el.style.zIndex = '5'
+      el.style.overflow = 'hidden'
+      el.style.background = 'transparent'
       const dur = formatDurationMs(block.durationMs)
       const badge = document.createElement('span')
       badge.style.cssText = [
         'display:inline-flex',
         'align-items:center',
-        'gap:4px',
-        'padding:0 5px',
+        'gap:3px',
+        'max-width:100%',
+        'height:calc(100% - 2px)',
+        'box-sizing:border-box',
+        'padding:0 4px',
         'border-radius:999px',
         'font-size:10px',
-        'line-height:14px',
-        'font-family:monospace',
+        'line-height:1',
+        'font-family:ui-monospace,monospace',
         'white-space:nowrap',
-        'opacity:0.85',
+        'overflow:hidden',
+        'opacity:0.92',
         `background:${failed ? 'rgba(244,63,94,0.18)' : ok ? 'rgba(16,185,129,0.16)' : 'rgba(56,189,248,0.14)'}`,
         `color:${failed ? '#fda4af' : ok ? '#6ee7b7' : '#7dd3fc'}`,
         `border:1px solid ${failed ? 'rgba(244,63,94,0.35)' : ok ? 'rgba(16,185,129,0.3)' : 'rgba(56,189,248,0.28)'}`
       ].join(';')
       const dot = document.createElement('span')
-      dot.style.cssText = `width:5px;height:5px;border-radius:999px;background:${color};display:inline-block;`
+      dot.style.cssText = `width:5px;height:5px;border-radius:999px;background:${color};display:inline-block;flex:0 0 auto;`
       badge.appendChild(dot)
       if (failed && typeof block.exitCode === 'number') {
         badge.appendChild(document.createTextNode(`exit ${block.exitCode}`))

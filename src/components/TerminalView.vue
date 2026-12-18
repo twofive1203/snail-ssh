@@ -412,7 +412,6 @@
         :ref="el => setContainer(tab.uiId, el)"
         class="w-full h-full"
         :style="{ display: tab.id === currentTabId ? 'block' : 'none' }"
-        @contextmenu.prevent="onTerminalContextMenu($event)"
       ></div>
 
     </div>
@@ -795,6 +794,10 @@ interface TerminalSession {
 const terminalStageRef = ref<HTMLDivElement | null>(null)
 const containerMap = new Map<string, HTMLDivElement>()
 const sessions = new Map<string, TerminalSession>()
+// Map 的增删不会通知 Vue。命令块按钮会在 xterm 创建前先读 currentSession，
+// 那次读到的「没有会话」会被 computed 缓存住，之后片段点击一直拿不到终端。
+const sessionsEpoch = ref(0)
+const bumpSessions = () => { sessionsEpoch.value += 1 }
 const fontZoomToast = ref('')
 let fontZoomToastTimer: number | null = null
 let terminalFitRaf: number | null = null
@@ -843,7 +846,10 @@ const highlightSettingsOpen = ref(false)
 
 const currentTabId = computed(() => props.tabs[props.activeTabIndex]?.id ?? '')
 const currentTab = computed(() => props.tabs[props.activeTabIndex])
-const currentSession = computed(() => sessions.get(currentTabId.value))
+const currentSession = computed(() => {
+  void sessionsEpoch.value
+  return sessions.get(currentTabId.value)
+})
 
 /** 终端拖放目标判定：SSH 断开时不激活，本地终端仅插入路径 */
 const effectiveUploadDir = computed(() => {
@@ -1557,6 +1563,8 @@ const createSession = (tab: TerminalTab, container: HTMLDivElement): TerminalSes
   let dragging = false
   let lastCopied = ''
   const copySelectionToClipboard = () => {
+    // 右键粘贴正在读剪贴板时，选区变化不能再写一遍，否则会把刚读到的内容盖掉
+    if (suspendSelectToCopy > 0) return
     if (!settings.selectToCopy) return
     const text = term.getSelection()
     if (!text || text === lastCopied) return
@@ -1588,6 +1596,20 @@ const createSession = (tab: TerminalTab, container: HTMLDivElement): TerminalSes
     if (!dragging) copySelectionToClipboard()
   })
   session.unlisten.push(() => document.removeEventListener('mouseup', onDocumentMouseUp))
+
+  // 捕获阶段先于 xterm 自己的 contextmenu。xterm 会把隐藏 textarea 选中，
+  // Windows 上这一步经常把剪贴板换成当前选区（常常是空的），右键粘贴就读不到内容。
+  const onContextMenu = (event: MouseEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (wantsTerminalMenu(event)) {
+      openTermMenu(event, tab.id)
+      return
+    }
+    void pasteToTerminal(tab.id)
+  }
+  container.addEventListener('contextmenu', onContextMenu, true)
+  session.unlisten.push(() => container.removeEventListener('contextmenu', onContextMenu, true))
 
   // 监听 OSC 7 (标准终端当前目录转义序列)
   term.parser.registerOscHandler(7, (data) => {
@@ -1937,6 +1959,7 @@ const syncSessions = async () => {
     await bindSessionEvents(tab, session)
   }
 
+  bumpSessions()
   fitActive()
 }
 
@@ -2147,13 +2170,64 @@ const copySelection = async (tabId: string) => {
   }
 }
 
+/** 右键粘贴读剪贴板期间，禁止选中即复制回写 */
+let suspendSelectToCopy = 0
+/** 物理 Ctrl 是否按下。WebView2 的右键 contextmenu 有时会把 ctrlKey 标成 true，不能只看事件标志。 */
+let modifierCtrlDown = false
+const trackModifierCtrl = (e: KeyboardEvent) => {
+  if (e.key === 'Control') modifierCtrlDown = e.type === 'keydown'
+}
+const clearModifierCtrl = () => { modifierCtrlDown = false }
+
+const wantsTerminalMenu = (event: MouseEvent) => {
+  if (!settings.pasteOnRightClick) return true
+  if (event.shiftKey || event.metaKey) return true
+  return event.ctrlKey && modifierCtrlDown
+}
+
+/**
+ * 在用户手势里同步读剪贴板。WebView2 里 contextmenu 之后的
+ * navigator.clipboard.readText() 经常直接失败或卡住。
+ * 返回 null 表示这条快路径没读到，调用方再走异步 API。
+ */
+const readClipboardTextSync = (): string | null => {
+  const probe = document.createElement('textarea')
+  probe.setAttribute('aria-hidden', 'true')
+  probe.tabIndex = -1
+  probe.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;padding:0;border:0;outline:none;'
+  document.body.appendChild(probe)
+  try {
+    probe.focus()
+    if (document.activeElement !== probe) return null
+    const ok = document.execCommand('paste')
+    return ok ? probe.value : null
+  } catch {
+    return null
+  } finally {
+    probe.remove()
+  }
+}
+
 const pasteToTerminal = async (tabId: string) => {
   const tab = props.tabs.find(t => t.id === tabId)
   if (rejectIfDisconnected(tab)) return
   const session = sessions.get(tabId)
   if (!session) return
+  suspendSelectToCopy++
   try {
-    const text = await navigator.clipboard.readText()
+    const syncText = readClipboardTextSync()
+    // 同步路径没读到时再走异步 API。Promise 要在第一次 await 之前创建，用户手势才还在。
+    const pending = syncText ? null : navigator.clipboard.readText().catch(() => null)
+    let text = syncText
+    if (!text && pending) {
+      const asyncText = await pending
+      if (asyncText) text = asyncText
+      else if (text === null) text = asyncText
+    }
+    if (text === null) {
+      emitToast('无法读取剪贴板，请使用 Ctrl+Shift+V 粘贴', 'warning')
+      return
+    }
     if (!text) {
       emitToast('剪贴板为空', 'warning')
       return
@@ -2162,8 +2236,8 @@ const pasteToTerminal = async (tabId: string) => {
     session.term.paste(text)
     session.term.clearSelection()
     session.term.focus()
-  } catch {
-    emitToast('无法读取剪贴板，请使用 Ctrl+Shift+V 粘贴', 'warning')
+  } finally {
+    suspendSelectToCopy--
   }
 }
 
@@ -2176,24 +2250,11 @@ const selectAllInTerminal = (tabId: string) => {
 
 const termMenu = ref({ open: false, x: 0, y: 0, tabId: '', hasSelection: false })
 
-const openTermMenu = (event: MouseEvent) => {
-  const session = currentSession.value
+const openTermMenu = (event: MouseEvent, tabId = currentTabId.value) => {
+  const session = sessions.get(tabId)
   if (!session) return
   const selection = session.term.getSelection() || session.rightClickSelection
-  termMenu.value = { open: true, x: event.clientX, y: event.clientY, tabId: currentTabId.value, hasSelection: !!selection }
-}
-
-/** 右键粘贴开启时直接粘贴；Shift / Ctrl 右键仍打开完整菜单 */
-const onTerminalContextMenu = (event: MouseEvent) => {
-  if (!currentSession.value) return
-  const pasteDirect = settings.pasteOnRightClick && !event.shiftKey && !event.ctrlKey && !event.metaKey
-  if (!pasteDirect) {
-    openTermMenu(event)
-    return
-  }
-  const tab = currentTab.value
-  if (!tab) return
-  void pasteToTerminal(tab.id)
+  termMenu.value = { open: true, x: event.clientX, y: event.clientY, tabId, hasSelection: !!selection }
 }
 
 const termMenuItems = computed<ContextMenuItem[]>(() => [
@@ -2680,6 +2741,9 @@ watch(
 onMounted(async () => {
   window.addEventListener('resize', handleWindowResize)
   window.addEventListener('keydown', handleGlobalKeydown)
+  window.addEventListener('keydown', trackModifierCtrl)
+  window.addEventListener('keyup', trackModifierCtrl)
+  window.addEventListener('blur', clearModifierCtrl)
   window.addEventListener('click', closeSnippetDrawerOnClick)
   terminalStageRef.value?.addEventListener('wheel', handleTerminalWheel, { passive: false })
   await syncSessions()
@@ -2704,6 +2768,9 @@ onBeforeUnmount(() => {
   }
   terminalStageRef.value?.removeEventListener('wheel', handleTerminalWheel)
   window.removeEventListener('click', closeSnippetDrawerOnClick)
+  window.removeEventListener('blur', clearModifierCtrl)
+  window.removeEventListener('keyup', trackModifierCtrl)
+  window.removeEventListener('keydown', trackModifierCtrl)
   window.removeEventListener('resize', handleWindowResize)
   window.removeEventListener('keydown', handleGlobalKeydown)
   for (const session of sessions.values()) {

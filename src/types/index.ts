@@ -455,6 +455,10 @@ export interface AppSettings {
   shortcuts?: Partial<Record<ShortcutActionId, string>>
   /** 最近连接记录（原 localStorage `snail_ssh_recent`，现已并入 settings.json） */
   recentHosts?: RecentHostRecord[]
+  /** 主机列表上次选中的分组 id。`all` 表示全部。不恢复已断开的会话。 */
+  selectedGroup?: string
+  /** 上次停留的资产页。只在服务器列表和本地目录之间记忆。 */
+  assetPage?: 'hosts' | 'local-folders'
   /** 本机目录清单。缺字段时为空列表；旧的单一工作目录只在字段本身不存在时迁移一次。 */
   localFolders: LocalFolderItem[]
   /** 本地终端程序与参数。工作目录不再由这里决定；已打开的进程不因保存而重启。 */

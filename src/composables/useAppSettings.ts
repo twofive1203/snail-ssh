@@ -222,7 +222,9 @@ export const defaultSettings = (): AppSettings => ({
   shortcuts: {},
   recentHosts: [],
   localFolders: [],
-  localShell: { program: '', args: '', cwd: '' }
+  localShell: { program: '', args: '', cwd: '' },
+  selectedGroup: 'all',
+  assetPage: 'hosts'
 })
 
 /** 旧版选中即复制只写在 localStorage；settings 缺字段时继承，避免升级把用户关过的开关又打开 */
@@ -321,7 +323,9 @@ export const normalizeSettings = (raw: any): AppSettings => {
           }))
       : base.recentHosts,
     localFolders: localFoldersFromSettings(raw),
-    localShell: normalizeLocalShell(raw.localShell)
+    localShell: normalizeLocalShell(raw.localShell),
+    selectedGroup: typeof raw.selectedGroup === 'string' && raw.selectedGroup.trim() ? raw.selectedGroup.trim() : 'all',
+    assetPage: raw.assetPage === 'local-folders' ? 'local-folders' : 'hosts'
   }
 }
 
@@ -374,6 +378,8 @@ const applySettings = (next: AppSettings) => {
   settings.recentHosts = next.recentHosts
   settings.localFolders = next.localFolders
   settings.localShell = next.localShell
+  settings.selectedGroup = next.selectedGroup
+  settings.assetPage = next.assetPage
   // 同步 watch 在下一个 tick 才跑，这里用微任务兜底恢复标志，避免漏掉用户紧接的修改
   void Promise.resolve().then(() => { applying = false })
 }

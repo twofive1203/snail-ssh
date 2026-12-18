@@ -232,7 +232,7 @@ const LogViewerModal = defineAsyncComponent(() => import('@/components/LogViewer
 const SettingsModal = defineAsyncComponent(() => import('@/components/SettingsModal.vue'))
 import { confirmDialog, promptDialog, dialogState } from '@/composables/useDialog'
 import { useRecentHosts, MAX_RECENT_DISPLAY } from '@/composables/useRecentHosts'
-import { loadSettings, groupById, settings } from '@/composables/useAppSettings'
+import { loadSettings, groupById, settings, settingsLoaded } from '@/composables/useAppSettings'
 import type { AuthPromptEvent, FileDragDropEvent, HostItem, HostSession, LocalFolderItem, LocalWorkspace as LocalWorkspaceSession, RemoteFileRef, SftpFileItem, SnippetItem, TerminalTab, TransferContext, TransferTask, ToastMessage, TrustedEndpoint, WorkspaceSession, ZmodemDonePayload, ZmodemOfferPayload } from '@/types'
 import { isHostSession, isLocalWorkspace } from '@/types'
 import { splitShellArgs } from '@/utils/shellArgs'
@@ -279,6 +279,24 @@ const activeSessionId = ref<string>(isTauri() ? 'hosts' : 'session-demo-144')
 /** 资产壳里的页。不是会话，不能写进 activeSessionId，否则侧边栏会跟着卸掉。 */
 const assetPage = ref<'hosts' | 'local-folders'>('hosts')
 const selectedGroup = ref<string>('all')
+
+// 分组和资产页写进 settings.json。SSH 会话本身不恢复：进程退出后连接已经没了。
+watch(settingsLoaded, (loaded) => {
+  if (!loaded) return
+  const group = settings.selectedGroup?.trim()
+  if (group) selectedGroup.value = group
+  if (settings.assetPage === 'hosts' || settings.assetPage === 'local-folders') {
+    assetPage.value = settings.assetPage
+  }
+})
+watch(selectedGroup, (value) => {
+  if (!settingsLoaded.value || settings.selectedGroup === value) return
+  settings.selectedGroup = value
+})
+watch(assetPage, (value) => {
+  if (!settingsLoaded.value || settings.assetPage === value) return
+  settings.assetPage = value
+})
 
 const showLocalFolderList = () => {
   assetPage.value = 'local-folders'
