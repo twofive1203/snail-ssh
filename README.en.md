@@ -13,8 +13,8 @@ Local-first SSH and SFTP desktop client. It uses Tauri v2, a Rust SSH stack (`ru
 | UI | Vue 3, TypeScript, Tailwind CSS |
 | Terminal | xterm.js |
 
-Windows installers have been measured at 4.82 MiB (NSIS setup) and 7.05 MiB (msi),
-built from v1.1.0 with `pnpm build:desktop`.
+Windows installers have been measured at 5.10 MiB (NSIS setup) and 7.45 MiB (msi),
+built from v1.2.0 with `pnpm build:desktop`.
 
 ## What it does
 

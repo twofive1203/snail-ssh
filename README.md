@@ -11,7 +11,7 @@
 
 | 层面 | 选型 | 特性与优势 |
 | :--- | :--- | :--- |
-| **桌面框架** | **Tauri v2** | 原生轻量化（Windows 安装包实测：NSIS setup **4.82 MiB**、msi **7.05 MiB**，数据取自 v1.1.0 `pnpm build:desktop` 产物；远优于 Electron 的 300MB+） |
+| **桌面框架** | **Tauri v2** | 原生轻量化（Windows 安装包实测：NSIS setup **5.10 MiB**、msi **7.45 MiB**，数据取自 v1.2.0 `pnpm build:desktop` 产物；远优于 Electron 的 300MB+） |
 | **后端核心** | **Rust (`russh`, `russh-sftp`, `tokio`, `tauri 2.0`)** | 纯 Rust SSH 协议栈（支持 ed25519 与 OpenSSH 证书主机密钥），异步多路复用通道，流式 SFTP 传输与真实 PTY |
 | **前端体系** | **Vue 3 + Vite + TypeScript** | 现代 Composition API，极速 HMR 热重载与强类型支持 |
 | **终端引擎** | **`@xterm/xterm` + `addon-fit` / `addon-search` / `addon-unicode11` / `addon-web-links`** | 行业标准级 xterm.js ANSI 彩色终端渲染，内置查找、CJK 宽字符修正与链接识别 |
